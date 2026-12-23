@@ -46,14 +46,14 @@ def main() -> int:
 
     # 3. Register + login throwaway fake-email account
     ts = int(time.time())
-    email = f"{args.email_prefix}-{ts}@example.test"
+    email = f"{args.email_prefix}-{ts}@example.com"
     password = f"Test!{secrets.token_urlsafe(12)}"
     reg = s.post(
         f"{base}/api/auth/register",
-        json={"first_name": "E2E", "last_name": "Tester", "email": email, "password": password},
+        json={"first_name": "E2E", "last_name": "Tester", "email": email, "password": password, "role": "user"},
         timeout=args.timeout,
     )
-    check(reg.status_code == 200, f"Register {email} -> HTTP {reg.status_code}")
+    check(reg.status_code == 200, f"Register {email} -> HTTP {reg.status_code} {reg.text[:200]}")
 
     login = s.post(
         f"{base}/api/auth/login",
@@ -71,7 +71,7 @@ def main() -> int:
     fh = s.get(f"{base}/api/furniture/health", headers=auth, timeout=args.timeout)
     check(fh.status_code == 200, f"/api/furniture/health -> HTTP {fh.status_code} ({len(fh.json().get('models', []))} models)")
 
-    fp = s.get(f"{base}/api/furniture/products", headers=auth, timeout=args.timeout)
+    fp = s.get(f"{base}/api/furniture/products", headers=auth, timeout=60)
     check(fp.status_code == 200, f"/api/furniture/products -> HTTP {fp.status_code}")
     products = fp.json().get("products", [])
     check(len(products) >= args.min_products, f"Catalog products count = {len(products)} (>= {args.min_products})")

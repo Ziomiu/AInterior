@@ -74,9 +74,11 @@ services:
     expose:
       - "8188"
     working_dir: /comfyui
-    command: ["python", "main.py", "--listen", "0.0.0.0", "--lowvram", "--cpu-vae"]
+    command: ["python", "main.py", "--listen", "0.0.0.0", "--lowvram", "--cpu-vae", "--extra-model-paths-config", "/ainterior-panorama-paths.yml"]
     volumes:
       - ${MODELS_DIR:-./models}:/comfyui/models
+      - ${EXTRA_MODELS_DIR:-./extra-models}:/ainterior-panorama-models:ro
+      - ./deployment/comfy-production-paths.yml:/ainterior-panorama-paths.yml:ro
       - ./comfyui/custom_nodes/ainterior_panorama:/comfyui/custom_nodes/ainterior_panorama:ro
       - input_images:/comfyui/input
       - output_images:/comfyui/output

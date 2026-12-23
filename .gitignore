@@ -7,3 +7,7 @@ models
 api_keys.env
 dist/
 build/
+.env
+*.env
+!.env.example
+!.env.production.example

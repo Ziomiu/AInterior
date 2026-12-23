@@ -26,7 +26,8 @@ logger = logging.getLogger(__name__)
 COMFYUI_URL = os.getenv("COMFYUI_URL", "http://comfyui:8188").rstrip("/")
 COMFYUI_QUEUE_TIMEOUT_SECONDS = 20.0
 COMFYUI_REQUEST_TIMEOUT_SECONDS = 10.0
-COMFYUI_GENERATION_TIMEOUT_SECONDS = 180.0
+COMFYUI_GENERATION_TIMEOUT_SECONDS = 900.0
+COMFYUI_RECONCILE_POLL_SECONDS = 5.0
 
 model_versions = {
     '1.5' : 'stable-diffusion-1-5.safetensors',
@@ -65,7 +66,9 @@ model_version_to_megapixels = {
 
 
 class ComfyUIExecutionUncertain(Exception):
-    pass
+    def __init__(self, message, prompt_id=None):
+        super().__init__(message)
+        self.prompt_id = prompt_id
 
 
 async def _get_comfyui_image(prompt_json, generation_timeout=None):
@@ -124,7 +127,10 @@ async def _get_comfyui_image(prompt_json, generation_timeout=None):
                     break
             await asyncio.sleep(min(1.0, max(0.0, deadline - loop.time())))
         else:
-            raise ComfyUIExecutionUncertain('Timed out waiting for ComfyUI; GPU slot remains blocked until checked.')
+            raise ComfyUIExecutionUncertain(
+                'Timed out waiting for ComfyUI; GPU slot remains blocked until completion is confirmed.',
+                prompt_id=prompt_id,
+            )
      
         outputs = image_response_json[prompt_id].get('outputs', {})
         if not outputs:
@@ -152,6 +158,47 @@ async def _get_comfyui_image(prompt_json, generation_timeout=None):
 
 
 _background_generations: set[asyncio.Task] = set()
+
+
+async def _reconcile_comfyui_execution(ticket_id: str, claim_id: str, prompt_id: str):
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(COMFYUI_REQUEST_TIMEOUT_SECONDS, connect=3.0)
+    ) as client:
+        while True:
+            await asyncio.sleep(COMFYUI_RECONCILE_POLL_SECONDS)
+            try:
+                current = await gpu_queue.status(ticket_id)
+                if not current or current.get("claim_id") != claim_id or current.get("status") != "stalled":
+                    return
+                history_response = await client.get(f"{COMFYUI_URL}/history/{prompt_id}")
+                history_response.raise_for_status()
+                execution = history_response.json().get(prompt_id, {})
+                execution_status = execution.get("status", {})
+                terminal = execution_status.get("completed") is True or (
+                    execution_status.get("status_str") == "error"
+                    and any(event[0] == "execution_error" for event in execution_status.get("messages", []))
+                )
+                if not terminal:
+                    continue
+                queue_response = await client.get(f"{COMFYUI_URL}/queue")
+                queue_response.raise_for_status()
+                queue = queue_response.json()
+                running = queue["queue_running"]
+                pending = queue["queue_pending"]
+                if not isinstance(running, list) or not isinstance(pending, list):
+                    continue
+                if any(
+                    not isinstance(item, list) or len(item) < 2 or not isinstance(item[1], str)
+                    for item in running + pending
+                ):
+                    continue
+                if any(item[1] == prompt_id for item in running + pending):
+                    continue
+                await gpu_queue.release(ticket_id, claim_id, "failed")
+                logger.info("Released timed-out GPU ticket %s after ComfyUI completion", ticket_id)
+                return
+            except Exception:
+                logger.warning("Could not reconcile timed-out GPU ticket %s; keeping GPU slot reserved", ticket_id)
 
 
 async def _generate_with_gpu_slot(prompt_json, user_id: str, operation: str, generation_timeout=None):
@@ -182,6 +229,12 @@ async def _generate_with_gpu_slot(prompt_json, user_id: str, operation: str, gen
     except ComfyUIExecutionUncertain as error:
         try:
             await gpu_queue.mark_stalled(ticket_id, claim_id, str(error))
+            if error.prompt_id:
+                reconciliation = asyncio.create_task(
+                    _reconcile_comfyui_execution(ticket_id, claim_id, error.prompt_id)
+                )
+                _background_generations.add(reconciliation)
+                reconciliation.add_done_callback(_background_generations.discard)
         except Exception:
             logger.exception("Could not mark uncertain ComfyUI job as stalled")
         raise HTTPException(status_code=504, detail=str(error)) from error

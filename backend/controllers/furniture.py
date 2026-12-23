@@ -47,7 +47,9 @@ async def _service(
     url = os.getenv("FURNITURE_SERVICE_URL", "http://furniture-replace:8000").rstrip("/")
     key = os.getenv("FURNITURE_SERVICE_KEY", "")
     try:
-        headers = {"X-Service-Key": key}
+        headers = {}
+        if key:
+            headers["X-Service-Key"] = key
         if gpu_ticket_id is not None:
             headers["X-GPU-Ticket"] = gpu_ticket_id
         async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=5), follow_redirects=False) as client:
@@ -91,9 +93,11 @@ async def _asset(path: str) -> str:
     if not _ASSET_PATH.fullmatch(path):
         raise HTTPException(502, "Invalid image path returned by furniture service")
     url = os.getenv("FURNITURE_SERVICE_URL", "http://furniture-replace:8000").rstrip("/")
+    key = os.getenv("FURNITURE_SERVICE_KEY", "")
+    headers = {"X-Service-Key": key} if key else {}
     try:
         async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
-            async with client.stream("GET", url + path, headers={"X-Service-Key": os.getenv("FURNITURE_SERVICE_KEY", "")}) as response:
+            async with client.stream("GET", url + path, headers=headers) as response:
                 response.raise_for_status()
                 content = bytearray()
                 async for chunk in response.aiter_bytes():

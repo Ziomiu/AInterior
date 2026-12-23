@@ -76,7 +76,6 @@ services:
       GPU_QUEUE_URL: http://backend:5555/internal/gpu-queue
       SERVICE_API_KEY: ${FURNITURE_SERVICE_KEY:-}
       MODEL_IDLE_OFFLOAD_SECONDS: 30
-    command: ["sh", "-c", "test -n \"$$SERVICE_API_KEY\" || { echo 'Set FURNITURE_SERVICE_KEY'; exit 1; }; exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
     depends_on:
       - furniture-qdrant
     deploy:

@@ -34,6 +34,14 @@ class GPUQueueAPIKeyTests(unittest.TestCase):
         self.assertEqual(response.status_code, 401)
         self.snapshot_mock.assert_not_awaited()
 
+    def test_queue_status_allows_empty_key_on_internal_network(self):
+        with patch.dict(os.environ, {"FURNITURE_SERVICE_KEY": ""}):
+            response = self.client.get("/internal/gpu-queue/status")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"active": None, "queue": []})
+        self.snapshot_mock.assert_awaited_once()
+
     def test_stalled_recovery_requires_explicit_idle_confirmation(self):
         response = self.client.post("/internal/gpu-queue/ticket/recover", json={
             "confirm_gpu_idle": False,

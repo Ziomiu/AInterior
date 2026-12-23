@@ -183,13 +183,16 @@ async def publish(args):
         parsed = parsed._replace(netloc=credentials + "127.0.0.1:27017")
     mongo_url = urlunsplit(parsed)
     import os
-    os.environ.update(MONGO_URL=mongo_url, MONGO_DATABASE="ainterior_replacement_lab", ENV_FILE="/dev/null")
+    os.environ.update(MONGO_URL=mongo_url, MONGO_DATABASE=args.mongo_db, ENV_FILE="/dev/null")
     from utils import gpu_queue
 
-    key = args.key_file.read_text().strip()
-    headers = {"X-Service-Key": key}
+    headers = {}
+    if args.key_file and args.key_file.exists():
+        key = args.key_file.read_text().strip()
+        if key:
+            headers["X-Service-Key"] = key
     client = AsyncIOMotorClient(mongo_url)
-    collection = client["ainterior_replacement_lab"]["furniture_products"]
+    collection = client[args.mongo_db]["furniture_products"]
     manifest = json.loads((args.output / "manifest.json").read_text())
     try:
         for product in manifest["products"]:
@@ -224,13 +227,14 @@ def main():
     parser.add_argument("--per-category", type=int, default=5)
     parser.add_argument("--categories", nargs="+", choices=list(CATEGORIES), default=list(CATEGORIES))
     parser.add_argument("--api", default="http://127.0.0.1:8000")
-    parser.add_argument("--key-file", type=Path, default=ROOT / "data/lab-service.key")
+    parser.add_argument("--key-file", type=Path, default=None)
     parser.add_argument("--mongo-env", type=Path)
+    parser.add_argument("--mongo-db", default="ainterior_replacement_lab")
     parser.add_argument("--refresh", action="store_true")
     args = parser.parse_args()
     if args.mode == "publish":
         if args.mongo_env is None:
-            parser.error("publish requires --mongo-env; destination is always ainterior_replacement_lab")
+            parser.error("publish requires --mongo-env")
         asyncio.run(publish(args))
         return 0
     return collect(args)

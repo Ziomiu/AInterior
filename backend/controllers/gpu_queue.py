@@ -29,9 +29,9 @@ class RecoveryRequest(BaseModel):
 
 async def require_service_key(request: Request) -> None:
     expected = os.getenv("FURNITURE_SERVICE_KEY", "")
-    supplied = request.headers.get("X-Service-Key", "")
     if not expected:
-        raise HTTPException(503, "GPU queue service authentication is not configured")
+        return
+    supplied = request.headers.get("X-Service-Key", "")
     if not hmac.compare_digest(supplied, expected):
         raise HTTPException(401, "Invalid service credentials")
 

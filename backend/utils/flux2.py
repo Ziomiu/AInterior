@@ -86,7 +86,7 @@ def build_furniture_replace_prompt(
     product_meta: dict | None = None,
 ) -> str:
     """Build a crisp, unambiguous editing instruction for FLUX.2 Klein 4B."""
-    cat = (target_category or "").strip().lower()
+    cat = (target_category or "").strip().lower().replace("_", " ")
     target_noun = f"the {cat}" if cat and cat not in ("unknown", "other object") else "the furniture item"
     extra = (user_prompt or "").strip()
 

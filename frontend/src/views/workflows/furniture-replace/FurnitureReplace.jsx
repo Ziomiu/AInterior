@@ -21,7 +21,12 @@ const stageLabels = {
   loading_generator: "Loading replacement model", generating: "Generating replacement",
   compositing: "Blending replacement", saving: "Saving image", running: "Processing",
 };
-const categoryAliases = { armchair: "chair", chairs: "chair", couch: "sofa", sofas: "sofa", tables: "table", bookshelf: "shelf", shelving: "shelf", wardrobe: "cabinet", dresser: "cabinet", beds: "bed" };
+const categoryAliases = {
+  armchair: "chair", chairs: "chair", couch: "sofa", sofas: "sofa",
+  tables: "table", bookshelf: "shelf", shelving: "shelf",
+  wardrobe: "cabinet", dresser: "cabinet", nightstand: "cabinet", tv_stand: "cabinet",
+  ottoman: "stool", beds: "bed",
+};
 const normalizedCategory = value => {
   const category = (value || "").trim().toLowerCase();
   return categoryAliases[category] || category;
@@ -182,7 +187,11 @@ export default function FurnitureReplace() {
     setMask(`data:image/png;base64,${outcome.mask}`);
     setMaskJob(response.data.job_id);
     setClassification(outcome.classification || null);
-    setCategoryFilter(outcome.classification && !outcome.classification.uncertain && outcome.classification.category !== "unknown" ? normalizedCategory(outcome.classification.category) : "all");
+    const detectedCat = outcome.classification && !outcome.classification.uncertain && outcome.classification.category !== "unknown"
+      ? normalizedCategory(outcome.classification.category)
+      : "all";
+    const hasCategoryProducts = detectedCat !== "all" && products.some(product => normalizedCategory(product.category) === detectedCat);
+    setCategoryFilter(hasCategoryProducts ? detectedCat : "all");
     setAccepted(outcome.mask_review_required === false);
     setResult(null); setSaved(false);
   });

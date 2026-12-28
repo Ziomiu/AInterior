@@ -4,7 +4,6 @@ import asyncio
 import contextlib
 import logging
 import uuid
-import torch
 import httpx
 from PIL import Image, ImageOps
 from dotenv import load_dotenv

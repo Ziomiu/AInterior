@@ -27,7 +27,6 @@ from utils.flux2 import (
     fit_flux2_dimensions,
 )
 from utils.saving_images_helpers import image_to_string, save_image_record, string_to_image
-from controllers.model import get_image as run_comfyui_workflow
 
 furniture_router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -370,6 +369,8 @@ async def replace_flux2(req: FurnitureFlux2ReplaceRequest, current_user: dict = 
         seed=req.seed,
         ref_image_name=ref_name,
     )
+    from controllers.model import get_image as run_comfyui_workflow
+
     generated_b64 = await run_comfyui_workflow(workflow, current_user["_id"], "furniture-flux2")
     generated_img = await asyncio.to_thread(string_to_image, generated_b64)
     final_img = await asyncio.to_thread(generated_img.resize, room_img.size, Image.LANCZOS)

@@ -5,6 +5,7 @@ import Button from "../../../components/ui/Button";
 import Input from "../../../components/ui/Input";
 import FurnitureMaskCanvas from "../../../components/FurnitureMaskCanvas";
 import BeforeAfterSlider from "../../../components/BeforeAfterSlider";
+import GlassProcessingOverlay from "../../../components/GlassProcessingOverlay";
 import { toaster } from "../../../components/ui/toaster";
 import { useGemini } from "../../../context/GeminiContext";
 
@@ -329,7 +330,23 @@ export default function FurnitureReplace() {
         {result && <div role="tablist" aria-label="Image comparison" className="inline-flex border border-foreground/20 rounded-sm">
           {[["split", "Split slider"], ["result", "Result"], ["original", "Original"]].map(([tab, label]) => <button role="tab" aria-selected={comparison === tab} key={tab} onClick={() => setComparison(tab)} className={`px-4 py-2 text-sm ${comparison === tab ? "bg-foreground text-background" : "hover:bg-foreground/5"}`}>{label}</button>)}
         </div>}
-        <div className="border border-foreground/10 bg-foreground/[0.025] min-h-[280px] overflow-hidden rounded-md">
+        <div className="relative border border-foreground/10 bg-foreground/[0.025] min-h-[280px] overflow-hidden rounded-md">
+          {busy && (
+            <GlassProcessingOverlay
+              stage={stageLabels[status] || status || "Processing"}
+              engineLabel={
+                status === "segmenting" || status === "classifying" || status === "loading_segmenter"
+                  ? "SAM 2.1"
+                  : engine === "flux2"
+                    ? "FLUX.2 Klein 4B"
+                    : engine === "gemini"
+                      ? "Gemini Cloud"
+                      : "SD / BrushNet"
+              }
+              elapsed={elapsed}
+              onCancel={() => controllerRef.current?.abort()}
+            />
+          )}
           {result && comparison === "split" ? <BeforeAfterSlider beforeSrc={photo} afterSrc={`data:image/png;base64,${result.image}`} />
             : result && comparison === "result" ? <img src={`data:image/png;base64,${result.image}`} alt="Replacement result" className="w-full h-auto" />
             : photo ? <FurnitureMaskCanvas key={maskJob || "unsegmented"} ref={editorRef} image={photo} mask={mask} points={points} tool={tool} brushSize={brushSize} disabled={busy || !available}
@@ -348,9 +365,6 @@ export default function FurnitureReplace() {
             {accepted && <span className="inline-flex items-center gap-1 text-accent"><LuCheck /> Ready</span>}
           </div>
           {!accepted && <div className="flex flex-wrap items-center gap-3"><span className="text-sm text-muted">Mask review required</span><Button variant="outline" icon={<LuCheck />} onClick={() => setAccepted(true)} disabled={busy}>Accept mask</Button></div>}
-        </div>}
-        {busy && <div role="status" aria-live="polite" className="flex items-center gap-3 text-sm text-muted py-2">
-          <LuRefreshCw className="animate-spin shrink-0" /><span>{stageLabels[status] || status || "Processing"}</span><span className="ml-auto tabular-nums shrink-0">{elapsed}s elapsed</span>
         </div>}
         {result && <section className="border-t border-foreground/15 pt-4 space-y-3">
           <span className="text-sm text-muted">
@@ -406,10 +420,29 @@ export default function FurnitureReplace() {
           <div className="relative"><LuSearch className="absolute left-3 top-3 text-muted pointer-events-none" /><input aria-label="Search catalog" type="search" placeholder="Search furniture" value={search} onChange={event => setSearch(event.target.value)} disabled={busy} className="w-full pl-9 pr-3 py-2 border border-foreground/15 rounded-sm bg-transparent text-sm focus:outline-accent" /></div>
           <div className="flex items-center gap-2">
             <select aria-label="Catalog category" value={categoryFilter} onChange={event => setCategoryFilter(event.target.value)} disabled={busy} className="min-w-0 flex-1 text-sm capitalize bg-transparent border border-foreground/15 rounded-sm px-2 py-2">
-              <option value="all">All categories</option>{categories.map(category => <option key={category} value={category}>{category}</option>)}
+              <option value="all">All categories ({products.length})</option>{categories.map(category => <option key={category} value={category}>{category}</option>)}
             </select>
             {iconButton("Find similar products", <LuSparkles />, match, !accepted || !available)}
           </div>
+          {categories.length > 1 && (
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Furniture categories">
+              {["all", ...categories].map(cat => (
+                <button
+                  type="button"
+                  key={cat}
+                  disabled={busy}
+                  onClick={() => setCategoryFilter(cat)}
+                  className={`rounded-full px-2.5 py-1 text-xs capitalize transition cursor-pointer border ${
+                    categoryFilter === cat
+                      ? "bg-foreground text-background border-foreground"
+                      : "border-foreground/15 text-muted hover:text-foreground hover:bg-foreground/5"
+                  }`}
+                >
+                  {cat === "all" ? "All" : cat}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3 max-h-[480px] overflow-y-auto p-1 -m-1">
             {visibleProducts.map(product => <button type="button" key={product.product_id} disabled={busy} onClick={() => setSelected(product)} aria-pressed={selected?.product_id === product.product_id}
               className={`text-left border rounded-md overflow-hidden transition-colors hover:border-accent focus-visible:outline-accent ${selected?.product_id === product.product_id ? "border-accent ring-1 ring-accent bg-accent/5" : "border-foreground/10"}`}>

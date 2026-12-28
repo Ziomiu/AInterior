@@ -244,15 +244,19 @@ def blend_context_replacement(
     base_region = np.array(dilated_mask) > 127
 
     # Allowed expansion zone: generous padding around the SAM mask inside the crop
-    # so taller backs, wider arms, and floor shadows are preserved without letting
-    # unrelated distant objects drift.
+    # so taller backs, wide sofas, slim floor lamps with wider shades, tables, and
+    # floor shadows are preserved without letting distant objects drift.
     mbox = mask_bbox(mask_crop)
     allowed_zone = np.zeros((ch, cw), dtype=bool)
     if mbox is not None:
         mx1, my1, mx2, my2 = mbox
-        pad_x = max(24, int((mx2 - mx1) * 0.35))
-        pad_y_top = max(32, int((my2 - my1) * 0.45))
-        pad_y_bottom = max(24, int((my2 - my1) * 0.25))
+        mbw = mx2 - mx1
+        mbh = my2 - my1
+        # Scale horizontal padding using both width and a fraction of height so
+        # slim vertical items (e.g. floor lamps) still get room for wider shades/bases.
+        pad_x = max(40, int(max(mbw, mbh * 0.35) * 0.38))
+        pad_y_top = max(36, int(max(mbh, mbw * 0.3) * 0.45))
+        pad_y_bottom = max(28, int(mbh * 0.25))
         ax1 = max(0, mx1 - pad_x)
         ay1 = max(0, my1 - pad_y_top)
         ax2 = min(cw, mx2 + pad_x)

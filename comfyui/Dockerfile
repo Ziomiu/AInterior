@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y \
 
 WORKDIR /comfyui
 
-RUN git clone https://github.com/comfyanonymous/ComfyUI.git .
+RUN git clone --branch v0.10.0 --depth 1 https://github.com/comfyanonymous/ComfyUI.git .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Installing extensions

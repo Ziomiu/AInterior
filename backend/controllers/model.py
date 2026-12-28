@@ -16,6 +16,12 @@ from huggingface_hub import login
 
 from utils.auth_helpers import get_current_user
 from utils import gpu_queue
+from utils.flux2 import (
+    FLUX2_MODEL_ID,
+    build_flux2_edit_workflow,
+    build_flux2_txt2img_workflow,
+    fit_flux2_dimensions,
+)
 from utils.panorama import PANORAMA_MODELS, PANORAMA_UPSCALER, available_panorama_models, build_panorama_workflow
 from utils.saving_images_helpers import image_to_string, string_to_image, save_image_record
 from schemas.generation import PanoramaRequest, TextToImageRequest, Img2ImgRequest, ControlNetRequest, Inpainting, Outpainting
@@ -367,6 +373,30 @@ async def generate_panorama(request: PanoramaRequest, current_user: dict = Depen
 
 @models.post('/generate/text-to-image')
 async def text_to_image(textToImageRequest: TextToImageRequest, current_user: dict = Depends(get_current_user)):
+    if textToImageRequest.model_version == FLUX2_MODEL_ID:
+        prompt_json = build_flux2_txt2img_workflow(
+            prompt=textToImageRequest.prompt,
+            width=textToImageRequest.width,
+            height=textToImageRequest.height,
+            seed=textToImageRequest.seed,
+        )
+        image_base64 = await get_image(prompt_json, current_user["_id"], "text-to-image-flux2")
+        await save_image_record(
+            user_id=str(current_user["_id"]),
+            image_base64=image_base64,
+            metadata={
+                "model": FLUX2_MODEL_ID,
+                "mode": "text2img",
+                "prompt": textToImageRequest.prompt,
+                "negative_prompt": textToImageRequest.negative_prompt,
+                "guidance_scale": 1.0,
+                "width": textToImageRequest.width,
+                "height": textToImageRequest.height,
+                "seed": textToImageRequest.seed,
+            },
+        )
+        return JSONResponse(content={"image": image_base64})
+
     if textToImageRequest.model_version not in model_versions:
         raise HTTPException(status_code=404, detail='Model version does not exist.')
     
@@ -415,6 +445,37 @@ async def text_to_image(textToImageRequest: TextToImageRequest, current_user: di
     
 @models.post('/generate/image-to-image')
 async def edit_image(img2ImgRequest: Img2ImgRequest, current_user: dict = Depends(get_current_user)):
+    if img2ImgRequest.model_version == FLUX2_MODEL_ID:
+        image = string_to_image(img2ImgRequest.image)
+        image_width, image_height = image.size
+        work_w, work_h = fit_flux2_dimensions(image_width, image_height, max_side=1024)
+        image_name = f'{uuid.uuid4()}.png'
+        image.resize((work_w, work_h), Image.LANCZOS).save(os.path.join('input_images', image_name))
+        prompt_json = build_flux2_edit_workflow(
+            room_image_name=image_name,
+            prompt=img2ImgRequest.prompt,
+            width=work_w,
+            height=work_h,
+            seed=img2ImgRequest.seed,
+        )
+        image_base64 = await get_image(prompt_json, current_user["_id"], "image-to-image-flux2")
+        await save_image_record(
+            user_id=str(current_user["_id"]),
+            image_base64=image_base64,
+            metadata={
+                "model": FLUX2_MODEL_ID,
+                "mode": "img2img",
+                "prompt": img2ImgRequest.prompt,
+                "negative_prompt": img2ImgRequest.negative_prompt,
+                "guidance_scale": 1.0,
+                "width": work_w,
+                "height": work_h,
+                "seed": img2ImgRequest.seed,
+                "scaling_mode": img2ImgRequest.scaling_mode,
+            },
+        )
+        return JSONResponse(content={"image": image_base64})
+
     if img2ImgRequest.model_version not in model_versions:
         raise HTTPException(status_code=404, detail='Model version does not exist.')
     

@@ -50,6 +50,26 @@ class FurnitureReplaceRequest(FurnitureMaskRequest):
         return self
 
 
+class FurnitureFlux2ReplaceRequest(FurnitureMaskRequest):
+    mode: Literal["prompt", "reference"] = "prompt"
+    prompt: str | None = Field(None, max_length=2000)
+    product_id: UUID | None = None
+    reference_image: str | None = Field(None, min_length=1, max_length=7_000_000)
+    reference_name: str | None = Field(None, max_length=150)
+    seed: int = Field(0, ge=0, le=2**32 - 1)
+    mask_growth: int = Field(6, ge=0, le=32)
+    edge_blend: int = Field(2, ge=0, le=8)
+    save_to_gallery: bool = True
+
+    @model_validator(mode="after")
+    def validate_mode(self):
+        if self.mode == "prompt" and not (self.prompt or "").strip():
+            raise ValueError("Prompt is required")
+        if self.mode == "reference" and self.product_id is None and not self.reference_image:
+            raise ValueError("Select a reference product")
+        return self
+
+
 class FurnitureProductRequest(BaseModel):
     image: str = Field(min_length=1, max_length=7_000_000)
     name: str = Field(min_length=1, max_length=150)

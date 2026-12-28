@@ -16,11 +16,18 @@ from PIL import Image, ImageOps
 
 from database.mongo import db
 from schemas.furniture import (
-    FurnitureMatchRequest, FurnitureProductRequest, FurnitureReplaceRequest,
-    FurnitureSegmentRequest,
+    FurnitureFlux2ReplaceRequest, FurnitureMatchRequest, FurnitureProductRequest,
+    FurnitureReplaceRequest, FurnitureSegmentRequest,
 )
 from utils.auth_helpers import get_current_user
 from utils import gpu_queue
+from utils.flux2 import (
+    FLUX2_MODEL_ID,
+    build_flux2_edit_workflow,
+    fit_flux2_dimensions,
+)
+from utils.saving_images_helpers import image_to_string, save_image_record, string_to_image
+from controllers.model import get_image as run_comfyui_workflow
 
 furniture_router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -310,6 +317,90 @@ async def replace(req: FurnitureReplaceRequest, current_user: dict = Depends(get
     metadata = req.model_dump(mode="json", exclude={"image", "mask", "mask_job_id"})
     payload = {**metadata, "image": {"image_base64": req.image}, "mask": mask}
     return await _submit("replace", payload, current_user, dimensions, metadata)
+
+
+@furniture_router.post("/replace/flux2")
+async def replace_flux2(req: FurnitureFlux2ReplaceRequest, current_user: dict = Depends(get_current_user)):
+    started = datetime.now(timezone.utc)
+    await _mask(req, current_user)
+    if req.product_id is not None and not await _product_access(req.product_id, current_user):
+        raise HTTPException(404, "Reference product not found")
+
+    room_img = await asyncio.to_thread(string_to_image, req.image)
+    work_w, work_h = fit_flux2_dimensions(room_img.width, room_img.height, max_side=768)
+
+    os.makedirs("input_images", exist_ok=True)
+    room_name = f"flux2_room_{uuid4().hex}.png"
+    await asyncio.to_thread(
+        room_img.resize((work_w, work_h), Image.LANCZOS).save,
+        os.path.join("input_images", room_name),
+    )
+
+    ref_name = None
+    if req.mode == "reference":
+        ref_b64 = req.reference_image
+        if not ref_b64:
+            raise HTTPException(400, "Reference product image is required")
+        await asyncio.to_thread(_validate_image, ref_b64)
+        ref_img = await asyncio.to_thread(string_to_image, ref_b64)
+        ref_img.thumbnail((512, 512), Image.LANCZOS)
+        canvas = Image.new("RGB", (512, 512), (255, 255, 255))
+        canvas.paste(ref_img, ((512 - ref_img.width) // 2, (512 - ref_img.height) // 2))
+        ref_name = f"flux2_ref_{uuid4().hex}.png"
+        await asyncio.to_thread(canvas.save, os.path.join("input_images", ref_name))
+        label = (req.reference_name or "furniture piece").strip()
+        extra = f" Additional instructions: {req.prompt.strip()}." if (req.prompt or "").strip() else ""
+        instruction = (
+            f"Replace the selected furniture in the first image with the exact {label} shown in the second image. "
+            "Match the room's camera perspective, scale, natural lighting, and shadows realistically. "
+            f"Keep the rest of the room identical.{extra}"
+        )
+    else:
+        instruction = (
+            f"Replace the selected furniture in this room with: {req.prompt.strip()}. "
+            "Match the room's camera perspective, scale, natural lighting, and shadows realistically. "
+            "Keep the rest of the room identical."
+        )
+
+    workflow = build_flux2_edit_workflow(
+        room_image_name=room_name,
+        prompt=instruction,
+        width=work_w,
+        height=work_h,
+        seed=req.seed,
+        ref_image_name=ref_name,
+    )
+    generated_b64 = await run_comfyui_workflow(workflow, current_user["_id"], "furniture-flux2")
+    generated_img = await asyncio.to_thread(string_to_image, generated_b64)
+    final_img = await asyncio.to_thread(generated_img.resize, room_img.size, Image.LANCZOS)
+    final_b64 = await asyncio.to_thread(image_to_string, final_img)
+    elapsed_seconds = round((datetime.now(timezone.utc) - started).total_seconds(), 1)
+
+    image_id = None
+    if req.save_to_gallery:
+        saved_id = await save_image_record(
+            user_id=str(current_user["_id"]),
+            image_base64=final_b64,
+            metadata={
+                "mode": "furniture-replace",
+                "replacement_mode": req.mode,
+                "model": FLUX2_MODEL_ID,
+                "prompt": req.prompt or "",
+                "reference_name": req.reference_name,
+                "seed": req.seed,
+                "width": room_img.width,
+                "height": room_img.height,
+            },
+        )
+        image_id = str(saved_id)
+
+    return {
+        "image": final_b64,
+        "image_id": image_id,
+        "elapsed_seconds": elapsed_seconds,
+        "seed": req.seed,
+        "model": FLUX2_MODEL_ID,
+    }
 
 
 @furniture_router.post("/jobs/{job_id}/save")

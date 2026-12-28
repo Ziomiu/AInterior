@@ -333,6 +333,7 @@ const ImageToImage = () => {
                     { value: "2.1", label: "2.1" },
                     { value: "3.0", label: "3.0" },
                     { value: "xl", label: "XL" },
+                    { value: "flux2-klein-4b", label: "FLUX.2 Klein" },
                   ].map(({ value, label }) => (
                     <button
                       key={value}

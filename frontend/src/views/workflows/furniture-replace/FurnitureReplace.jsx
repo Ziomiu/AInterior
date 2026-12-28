@@ -5,6 +5,7 @@ import Button from "../../../components/ui/Button";
 import Input from "../../../components/ui/Input";
 import FurnitureMaskCanvas from "../../../components/FurnitureMaskCanvas";
 import { toaster } from "../../../components/ui/toaster";
+import { useGemini } from "../../../context/GeminiContext";
 
 const base64 = source => source.split(",")[1];
 const options = signal => ({ headers: { Authorization: `Bearer ${localStorage.getItem("token")}` }, signal });
@@ -95,8 +96,17 @@ export default function FurnitureReplace() {
   const [error, setError] = useState("");
   const [available, setAvailable] = useState(null);
   const [saved, setSaved] = useState(false);
+  const [engine, setEngine] = useState("local");
+  const [geminiModel, setGeminiModel] = useState("gemini-3.1-flash-image-preview");
   const controllerRef = useRef(null);
   const editorRef = useRef(null);
+  const {
+    status: geminiStatus,
+    geminiReady,
+    usingAdmin,
+    openModal: openGeminiModal,
+    generateWithGemini,
+  } = useGemini();
 
   const refresh = async signal => {
     try {
@@ -197,8 +207,49 @@ export default function FurnitureReplace() {
   });
 
   const generate = () => run(async signal => {
+    if (engine === "gemini") {
+      if (!geminiReady) {
+        openGeminiModal();
+        return;
+      }
+      setResult(null); setSaved(false); setStatus("Calling Gemini Cloud API");
+      const startedAt = Date.now();
+      const outcome = await generateWithGemini({
+        model: geminiModel,
+        mode: "furniture-replace",
+        prompt: prompt.trim(),
+        negative_prompt: negative,
+        image_base64: base64(photo),
+        mask_base64: base64(mask),
+        reference_image_base64: mode === "reference" && selected ? selected.image : undefined,
+        reference_name: mode === "reference" && selected ? selected.name : undefined,
+        use_admin_key: usingAdmin,
+        save_to_gallery: true,
+      }, signal);
+      const elapsedSeconds = ((Date.now() - startedAt) / 1000).toFixed(1);
+      setResult({ image: outcome.image, elapsed_seconds: elapsedSeconds, seed: "cloud", provider: "gemini", model: outcome.model });
+      setSaved(Boolean(outcome.image_id));
+      setComparison("result");
+      return;
+    }
     const nextSeed = randomSeed ? Math.floor(Math.random() * 4294967296) : Number(seed);
-    setSeed(nextSeed); setResult(null); setSaved(false); setStatus("queued");
+    setSeed(nextSeed); setResult(null); setSaved(false);
+    if (engine === "flux2") {
+      setStatus("Generating with FLUX.2 Klein 4B");
+      const response = await axios.post("/api/furniture/replace/flux2", {
+        image: base64(photo), mask: base64(mask), mask_job_id: maskJob, mode,
+        prompt: mode === "prompt" ? prompt.trim() : undefined,
+        product_id: mode === "reference" ? selected.product_id : undefined,
+        reference_image: mode === "reference" ? selected.image : undefined,
+        reference_name: mode === "reference" ? selected.name : undefined,
+        seed: nextSeed, mask_growth: Number(growth), save_to_gallery: true,
+      }, options(signal));
+      setResult({ ...response.data, provider: "flux2" });
+      setSaved(Boolean(response.data.image_id));
+      setComparison("result");
+      return;
+    }
+    setStatus("queued");
     const response = await axios.post("/api/furniture/replace", {
       image: base64(photo), mask: base64(mask), mask_job_id: maskJob, mode,
       prompt: mode === "prompt" ? prompt.trim() : undefined, negative_prompt: negative,
@@ -218,7 +269,7 @@ export default function FurnitureReplace() {
 
   const iconButton = (name, icon, onClick, disabled = false, active = false) => <button type="button" title={name} aria-label={name}
     disabled={busy || disabled} onClick={onClick} className={`w-10 h-10 shrink-0 inline-flex items-center justify-center rounded-sm border transition-colors disabled:opacity-40 ${active ? "bg-accent text-accent-foreground border-accent" : "border-foreground/20 hover:bg-foreground/5"}`}>{icon}</button>;
-  const canGenerate = available && photo && mask && maskJob && accepted && (mode === "prompt" ? prompt.trim() : selected);
+  const canGenerate = (engine === "gemini" || available) && photo && mask && maskJob && accepted && (mode === "prompt" ? prompt.trim() : selected);
   const categories = [...new Set(products.map(product => normalizedCategory(product.category)).filter(Boolean))].sort();
   if (categoryFilter !== "all" && !categories.includes(categoryFilter)) categories.push(categoryFilter);
   const visibleProducts = products.filter(product => (categoryFilter === "all" || normalizedCategory(product.category) === categoryFilter)
@@ -286,15 +337,44 @@ export default function FurnitureReplace() {
           <LuRefreshCw className="animate-spin shrink-0" /><span>{stageLabels[status] || status || "Processing"}</span><span className="ml-auto tabular-nums shrink-0">{elapsed}s elapsed</span>
         </div>}
         {result && <section className="border-t border-foreground/15 pt-4 space-y-3">
-          <span className="text-sm text-muted">{result.elapsed_seconds}s · seed {result.seed}</span>
+          <span className="text-sm text-muted">
+            {result.elapsed_seconds}s · {result.provider === "gemini" ? result.model : result.provider === "flux2" ? `${result.model} · seed ${result.seed}` : `seed ${result.seed}`}
+          </span>
           <div className="flex gap-3 flex-wrap">
-            <Button icon={<LuSave />} onClick={save} disabled={busy || saved}>{saved ? "Saved" : "Save to gallery"}</Button>
+            {result.provider === "gemini" || result.provider === "flux2" ? (
+              <span className="inline-flex items-center gap-2 text-sm text-accent px-2 py-2"><LuCheck /> {saved ? "Saved to gallery" : "Generated"}</span>
+            ) : (
+              <Button icon={<LuSave />} onClick={save} disabled={busy || saved}>{saved ? "Saved" : "Save to gallery"}</Button>
+            )}
             <a href={`data:image/png;base64,${result.image}`} download="furniture-replacement.png" className="inline-flex items-center gap-2 border border-foreground/20 px-4 py-2 rounded-sm text-sm"><LuDownload /> Download</a>
           </div>
         </section>}
       </section>
       <aside aria-label="Replacement panel" className="min-w-0 space-y-5 lg:border-l lg:border-foreground/10 lg:pl-6">
         <h2 className="font-serif text-xl font-semibold">Replacement</h2>
+        <div role="tablist" aria-label="Replacement engine" className="grid grid-cols-3 border border-foreground/20 rounded-sm">
+          {[["local", "SD / BrushNet"], ["flux2", "FLUX.2 Klein"], ["gemini", "Gemini Cloud"]].map(([value, label]) => (
+            <button role="tab" aria-selected={engine === value} disabled={busy} key={value} onClick={() => setEngine(value)}
+              className={`px-2 py-1.5 text-xs uppercase tracking-wider ${engine === value ? "bg-accent text-accent-foreground" : "hover:bg-foreground/5"}`}>{label}</button>
+          ))}
+        </div>
+        {engine === "gemini" && (
+          <div className="space-y-2 rounded-md border border-foreground/10 p-3 text-sm">
+            <label className="block text-xs text-muted">Gemini model</label>
+            <select aria-label="Gemini model" value={geminiModel} onChange={event => setGeminiModel(event.target.value)} disabled={busy}
+              className="w-full text-sm bg-transparent border border-foreground/15 rounded-sm px-2 py-1.5">
+              {(geminiStatus?.models || []).map(model => (
+                <option key={model.id} value={model.id}>{model.label}</option>
+              ))}
+            </select>
+            <div className="flex items-center justify-between text-xs text-muted">
+              <span>{geminiReady ? (usingAdmin ? "Server daily quota" : "Using your API key") : "No API key configured"}</span>
+              <button type="button" onClick={openGeminiModal} className="underline underline-offset-2 text-foreground cursor-pointer">
+                {geminiReady ? "Settings" : "Add key"}
+              </button>
+            </div>
+          </div>
+        )}
         <div role="tablist" aria-label="Replacement mode" className="grid grid-cols-2 border border-foreground/20 rounded-sm">
           {["reference", "prompt"].map(tab => <button role="tab" aria-selected={mode === tab} disabled={busy} key={tab} onClick={() => { setMode(tab); if (tab === "reference") setQuality("balanced"); }} className={`px-3 py-2 text-sm ${mode === tab ? "bg-foreground text-background" : "hover:bg-foreground/5"}`}>{tab === "reference" ? "Catalog" : "Description"}</button>)}
         </div>
@@ -321,7 +401,9 @@ export default function FurnitureReplace() {
           {selected && <div className="flex items-center gap-3 border-t border-foreground/10 pt-3 text-sm"><LuCheck className="text-accent shrink-0" /><span className="min-w-0 break-words flex-1">{selected.name}</span>{iconButton("Clear product", <LuX />, () => setSelected(null))}</div>}
           {selected?.source_url?.startsWith("https://www.ikea.com/") && <a href={selected.source_url} target="_blank" rel="noopener noreferrer" className="block text-sm underline underline-offset-4">IKEA product details</a>}
         </>}
-        <Button className="w-full !tracking-normal !text-sm !normal-case" variant="accent" icon={<LuSparkles />} onClick={generate} disabled={busy || !canGenerate}>Replace</Button>
+        <Button className="w-full !tracking-normal !text-sm !normal-case" variant="accent" icon={<LuSparkles />} onClick={generate} disabled={busy || !canGenerate}>
+          {engine === "gemini" ? "Replace with Gemini" : engine === "flux2" ? "Replace with FLUX.2" : "Replace"}
+        </Button>
         {mode === "reference" && <details className="border-y border-foreground/15 py-3"><summary className="cursor-pointer text-sm">Add reference</summary><div className="space-y-3 pt-3">
             <input aria-label="Reference photo" type="file" accept="image/*" disabled={busy} className="w-full text-sm" onChange={async event => {
               const file = event.target.files?.[0]; if (!file) return;

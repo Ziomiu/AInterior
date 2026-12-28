@@ -13,6 +13,7 @@ import Button from "../../../components/ui/Button";
 import Input from "../../../components/ui/Input";
 import Toggle from "../../../components/ui/Toggle";
 import { saveToCanvas } from "../canvas/utilities/saveToCanvas";
+import { useGemini } from "../../../context/GeminiContext";
 
 const TextToImage = () => {
   const [image, updateImage] = useState();
@@ -25,6 +26,21 @@ const TextToImage = () => {
   const [randomizeSeed, setRandomizeSeed] = useState(true);
   const [seed, setSeed] = useState(Math.floor(Math.random() * 999999999999999));
   const [model, setModel] = useState("xl");
+  const [aspectRatio, setAspectRatio] = useState("1:1");
+  const [imageSize, setImageSize] = useState("1K");
+  const {
+    status: geminiStatus,
+    geminiReady,
+    usingAdmin,
+    canUseAdminQuota,
+    keySource,
+    setKeySource,
+    openModal: openGeminiModal,
+    generateWithGemini,
+  } = useGemini();
+  const geminiModels = geminiStatus?.models || [];
+  const selectedGeminiModel = geminiModels.find((m) => m.id === model);
+  const isGeminiModel = Boolean(selectedGeminiModel);
 
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -107,13 +123,31 @@ const TextToImage = () => {
       setSeed(seed_to_use);
     }
 
+    if (isGeminiModel && !geminiReady) {
+      openGeminiModal();
+      return;
+    }
+
     updateLoading(true);
     try {
-      const response = await axios.post(
-        `/api/model/generate/text-to-image`,
-        { model_version: model, prompt, negative_prompt: negativePrompt, guidance_scale: guidance, width: width, height: height, seed: seed_to_use },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
+      const response = isGeminiModel
+        ? {
+            data: await generateWithGemini({
+              model,
+              mode: "text-to-image",
+              prompt,
+              negative_prompt: negativePrompt,
+              aspect_ratio: aspectRatio,
+              image_size: imageSize,
+              use_admin_key: usingAdmin,
+              save_to_gallery: true,
+            }),
+          }
+        : await axios.post(
+            `/api/model/generate/text-to-image`,
+            { model_version: model, prompt, negative_prompt: negativePrompt, guidance_scale: guidance, width: width, height: height, seed: seed_to_use },
+            { headers: { Authorization: `Bearer ${token}` } }
+          );
       updateImage(response.data.image);
 
       if (shouldRedirectToCanvas === "true") {
@@ -187,7 +221,100 @@ const TextToImage = () => {
 
           <Prompts positivePrompt={prompt} setPositivePrompt={updatePrompt} negativePrompt={negativePrompt} setNegativePrompt={updateNegativePrompt} />
 
-          {showAdvancedParameters ? (
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <TextTooltip
+                text="Model"
+                tooltip="Choose a self-hosted Stable Diffusion model or an optional cloud Gemini image model (uses your API key or server daily quota)."
+              />
+              {isGeminiModel && (
+                <button
+                  type="button"
+                  onClick={openGeminiModal}
+                  className="text-xs underline underline-offset-2 text-muted hover:text-foreground cursor-pointer"
+                >
+                  {geminiReady
+                    ? usingAdmin
+                      ? "Using server quota"
+                      : "Using your Gemini key"
+                    : "Configure Gemini key"}
+                </button>
+              )}
+            </div>
+            <div className="flex gap-2 flex-wrap">
+              {[["1.5", "SD 1.5"], ["2.1", "SD 2.1"], ["3.0", "SD 3.0"], ["xl", "SD xl"], ["flux2-klein-4b", "FLUX.2 Klein"]].map(([version, label]) => (
+                <button
+                  type="button"
+                  key={version}
+                  onClick={() => setModel(version)}
+                  className={`rounded-md border px-3 py-1.5 text-sm transition cursor-pointer ${model === version ? "bg-primary text-primary-foreground border-primary" : "text-foreground bg-transparent border-foreground/20 hover:bg-foreground/5"}`}
+                >
+                  {label}
+                </button>
+              ))}
+              {geminiModels.map((gm) => (
+                <button
+                  type="button"
+                  key={gm.id}
+                  onClick={() => setModel(gm.id)}
+                  title={gm.subtitle}
+                  className={`rounded-md border px-3 py-1.5 text-sm transition cursor-pointer ${model === gm.id ? "bg-accent text-accent-foreground border-accent" : "text-foreground bg-transparent border-foreground/20 hover:bg-foreground/5"}`}
+                >
+                  {gm.label} <span className="text-[11px] opacity-75">Cloud</span>
+                </button>
+              ))}
+            </div>
+            {isGeminiModel && (
+              <div className="flex flex-wrap items-center gap-3 pt-1 text-sm">
+                <label className="flex items-center gap-2">
+                  <span className="text-muted text-xs">Aspect</span>
+                  <select
+                    aria-label="Aspect ratio"
+                    value={aspectRatio}
+                    onChange={(e) => setAspectRatio(e.target.value)}
+                    className="border border-foreground/20 rounded-sm px-2 py-1 bg-transparent text-sm"
+                  >
+                    {(geminiStatus?.aspect_ratios || ["1:1", "16:9", "4:3", "3:4", "9:16"]).map((r) => (
+                      <option key={r} value={r}>{r}</option>
+                    ))}
+                  </select>
+                </label>
+                {selectedGeminiModel?.supports_image_size && (
+                  <label className="flex items-center gap-2">
+                    <span className="text-muted text-xs">Size</span>
+                    <select
+                      aria-label="Image size"
+                      value={imageSize}
+                      onChange={(e) => setImageSize(e.target.value)}
+                      className="border border-foreground/20 rounded-sm px-2 py-1 bg-transparent text-sm"
+                    >
+                      {(geminiStatus?.image_sizes || ["1K", "2K", "4K"]).map((s) => (
+                        <option key={s} value={s}>{s}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {geminiStatus?.quota?.admin_quota_enabled && (
+                  <label className="flex items-center gap-2">
+                    <span className="text-muted text-xs">Key</span>
+                    <select
+                      aria-label="Gemini key source"
+                      value={keySource}
+                      onChange={(e) => setKeySource(e.target.value)}
+                      className="border border-foreground/20 rounded-sm px-2 py-1 bg-transparent text-sm"
+                    >
+                      <option value="byok">My key</option>
+                      <option value="admin" disabled={!canUseAdminQuota}>
+                        Server quota ({geminiStatus.quota.user_remaining_today}/{geminiStatus.quota.admin_per_user_daily_limit})
+                      </option>
+                    </select>
+                  </label>
+                )}
+              </div>
+            )}
+          </div>
+
+          {!isGeminiModel && (showAdvancedParameters ? (
             <>
               <Button
                 variant="outline"
@@ -265,7 +392,7 @@ const TextToImage = () => {
             >
               Show advanced parameters ▼
             </Button>
-          )}
+          ))}
 
           <Button
             variant="accent"

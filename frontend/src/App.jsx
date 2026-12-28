@@ -11,6 +11,8 @@ import Footer from "./components/Footer";
 import PrivateRoute from "./components/PrivateRoute";
 import AuthModal from "./components/AuthModal";
 import { AuthModalProvider, authModalController } from "./context/AuthModalContext";
+import { GeminiProvider } from "./context/GeminiContext";
+import GeminiKeyModal from "./components/GeminiKeyModal";
 import { logout } from "./features/auth/authSlice";
 // import { ColorModeProvider } from "./components/ui/color-mode"
 
@@ -55,10 +57,12 @@ const App = () => (
     {/* <ColorModeProvider /> */}
     <BrowserRouter>
       <AuthModalProvider>
+        <GeminiProvider>
         <div className="min-h-screen flex flex-col">
           <Navbar />
           <Toaster position="top-right" containerStyle={{ top: 88 }} />
           <AuthModal />
+          <GeminiKeyModal />
           <main className="flex-1 flex flex-col">
             <Routes>
               <Route path="/" element={<Navigate to="/views/landing" replace />} />
@@ -87,6 +91,7 @@ const App = () => (
           </main>
           <Footer />
         </div>
+        </GeminiProvider>
       </AuthModalProvider>
     </BrowserRouter>
   </Provider>

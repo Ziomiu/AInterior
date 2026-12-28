@@ -65,7 +65,11 @@ async def segment(req: SegmentRequest, request: Request):
                         neighbors = catalog_store.search(vec, top_k=5)
                     except Exception:
                         logger.debug("Qdrant k-NN lookup skipped during classification")
-                    classification = clip.classify_object(cropped, neighbors=neighbors)
+                    classification = (
+                        clip.classify_object(cropped, neighbors=neighbors)
+                        if neighbors
+                        else clip.classify_object(cropped)
+                    )
             except Exception:
                 logger.exception("Object classification failed; retaining the SAM mask")
         mask_review_required = mask_review_required or classification.get("uncertain", True)

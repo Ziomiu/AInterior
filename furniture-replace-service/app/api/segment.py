@@ -8,6 +8,7 @@ import uuid
 
 from fastapi import APIRouter, HTTPException, Request
 
+from app.catalog.store import catalog_store
 from app.config import settings
 from app.gpu_queue import ticket_id_from_request
 from app.jobs.queue import job_queue, report_stage
@@ -57,7 +58,14 @@ async def segment(req: SegmentRequest, request: Request):
                 with model_manager.use("clip") as clip:
                     assert isinstance(clip, ClipEmbedder)
                     report_stage("classifying")
-                    classification = clip.classify_object(crop_object_on_white(image, mask_img))
+                    cropped = crop_object_on_white(image, mask_img)
+                    neighbors = None
+                    try:
+                        vec = clip.embed_image(cropped)
+                        neighbors = catalog_store.search(vec, top_k=5)
+                    except Exception:
+                        logger.debug("Qdrant k-NN lookup skipped during classification")
+                    classification = clip.classify_object(cropped, neighbors=neighbors)
             except Exception:
                 logger.exception("Object classification failed; retaining the SAM mask")
         mask_review_required = mask_review_required or classification.get("uncertain", True)

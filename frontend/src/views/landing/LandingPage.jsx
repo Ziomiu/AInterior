@@ -23,27 +23,45 @@ export default function LandingPage() {
   }, [location, navigate, openLogin, openRegister]);
 
   const handleStartCreating = () => {
-    if (isAuthenticated) navigate("/views/workflows/text-to-image");
+    if (isAuthenticated) navigate("/views/workflows");
     else openLogin();
   };
 
   return (
     <section
-      className="relative flex-1 flex items-center bg-cover bg-center"
+      className="relative flex-1 min-h-[calc(100svh-64px)] flex items-end sm:items-center bg-cover bg-center"
       style={{ backgroundImage: `url(${HeroBackground})` }}
     >
-      <div className="max-w-xl px-[clamp(1.25rem,1rem+3vw,5rem)]">
-        <h1 className="font-serif text-[clamp(1.75rem,1.2rem+2.8vw,3.75rem)] leading-tight text-foreground mb-4 sm:mb-6">
+      {/* Soft editorial scrim so text stays sharp and legible on mobile & desktop */}
+      <div
+        aria-hidden="true"
+        className="absolute inset-0 bg-gradient-to-t from-surface/92 via-surface/70 to-surface/20 sm:bg-gradient-to-r sm:from-surface/85 sm:via-surface/50 sm:to-transparent"
+      />
+
+      <div className="relative z-10 w-full max-w-xl px-5 py-10 sm:py-16 sm:px-[clamp(1.5rem,1rem+3vw,5rem)]">
+        <h1 className="font-serif text-[clamp(2rem,1.4rem+3.2vw,3.75rem)] leading-[1.12] text-foreground mb-4 sm:mb-6">
           Design spaces that feel inviting.
         </h1>
 
-        <p className="text-foreground/80 text-[clamp(0.9rem,0.8rem+0.5vw,1.125rem)] mb-6 sm:mb-8">
-          Generate interior concepts with Stable Diffusion and explore different workflows.
+        <p className="text-foreground/85 text-base sm:text-lg leading-relaxed mb-7 sm:mb-8 max-w-md">
+          Generate interior concepts, replace furniture with real catalog products, and explore AI workflows built for interior design.
         </p>
 
-        <Button size="lg" onClick={handleStartCreating}>
-          Start Creating
-        </Button>
+        <div className="flex flex-col sm:flex-row gap-3">
+          <Button size="lg" onClick={handleStartCreating} className="w-full sm:w-auto py-3.5 sm:py-3">
+            Start Creating
+          </Button>
+          {isAuthenticated && (
+            <Button
+              size="lg"
+              variant="outline"
+              onClick={() => navigate("/views/workflows/furniture-replace")}
+              className="w-full sm:w-auto py-3.5 sm:py-3 bg-surface/65 backdrop-blur-xs"
+            >
+              Furniture Replace
+            </Button>
+          )}
+        </div>
       </div>
     </section>
   );

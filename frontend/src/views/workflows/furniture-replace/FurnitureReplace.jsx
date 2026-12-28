@@ -326,9 +326,9 @@ export default function FurnitureReplace() {
   const visibleProducts = products.filter(product => (categoryFilter === "all" || normalizedCategory(product.category) === categoryFilter)
     && `${product.name} ${product.category || ""} ${product.description || ""}`.toLowerCase().includes(search.trim().toLowerCase()));
 
-  return <div className="w-full max-w-[1600px] mx-auto min-h-screen p-4 md:p-6 space-y-5">
-    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-foreground/15 pb-4">
-      <h1 className="font-serif text-3xl font-bold">Furniture Replace</h1>
+  return <div className="w-full max-w-[1600px] mx-auto min-h-screen p-3 sm:p-4 md:p-6 space-y-4 sm:space-y-5">
+    <header className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 border-b border-foreground/15 pb-3 sm:pb-4">
+      <h1 className="font-serif text-2xl sm:text-3xl font-bold">Furniture Replace</h1>
       <div className="flex items-center gap-2 text-sm text-muted">
         <span className={`w-2 h-2 rounded-full ${available ? "bg-accent" : "bg-red-500"}`} />
         <span>{available === null ? "Connecting" : available ? "Service ready" : "Service unavailable"}</span>
@@ -434,14 +434,14 @@ export default function FurnitureReplace() {
             {iconButton("Find similar products", <LuSparkles />, match, !accepted || !available)}
           </div>
           {categories.length > 1 && (
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Furniture categories">
+            <div className="flex flex-nowrap sm:flex-wrap gap-1.5 overflow-x-auto pb-1 -mx-1 px-1" role="group" aria-label="Furniture categories">
               {["all", ...categories].map(cat => (
                 <button
                   type="button"
                   key={cat}
                   disabled={busy}
                   onClick={() => setCategoryFilter(cat)}
-                  className={`rounded-full px-2.5 py-1 text-xs capitalize transition cursor-pointer border ${
+                  className={`shrink-0 rounded-full px-3 py-1.5 sm:px-2.5 sm:py-1 text-xs capitalize transition cursor-pointer border ${
                     categoryFilter === cat
                       ? "bg-foreground text-background border-foreground"
                       : "border-foreground/15 text-muted hover:text-foreground hover:bg-foreground/5"
@@ -452,7 +452,7 @@ export default function FurnitureReplace() {
               ))}
             </div>
           )}
-          <div className="grid grid-cols-2 gap-3 max-h-[480px] overflow-y-auto p-1 -m-1">
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-3 max-h-[360px] sm:max-h-[480px] overflow-y-auto p-1 -m-1">
             {visibleProducts.map(product => <button type="button" key={product.product_id} disabled={busy} onClick={() => setSelected(product)} aria-pressed={selected?.product_id === product.product_id}
               className={`text-left border rounded-md overflow-hidden transition-colors hover:border-accent focus-visible:outline-accent ${selected?.product_id === product.product_id ? "border-accent ring-1 ring-accent bg-accent/5" : "border-foreground/10"}`}>
               <div className="relative aspect-square bg-white/50"><img src={imageSrc(product.image)} alt={product.name} loading="lazy" className="w-full h-full object-contain p-2" />{selected?.product_id === product.product_id && <span className="absolute top-2 right-2 w-6 h-6 flex items-center justify-center rounded-full bg-accent text-white"><LuCheck /></span>}</div>

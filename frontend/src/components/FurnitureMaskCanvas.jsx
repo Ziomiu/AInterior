@@ -38,59 +38,43 @@ const FurnitureMaskCanvas = forwardRef(function FurnitureMaskCanvas({ image, mas
         selected[p] = src[i] > 127 ? 1 : 0;
       }
 
-      const edgeWidth = Math.max(2, Math.round(w / 420));
-      const innerRim = edgeWidth + Math.max(1, Math.round(w / 520));
+      // Spotlight / Focus Mask style:
+      // - Outside the mask: subtle dark cinema dim so the selected furniture pops on ANY room color
+      // - Inside the mask: 100% crisp, true-color furniture pixels (no color tint covering the object)
+      // - Silhouette contour: luminous white rim + soft outer shadow for universal contrast
+      const rim = Math.max(2, Math.round(w / 380));
       for (let y = 0; y < h; y += 1) {
         for (let x = 0; x < w; x += 1) {
           const idx = y * w + x;
           const out = idx * 4;
           if (!selected[idx]) {
-            src[out + 3] = 0;
+            // Subtle dim over unselected background
+            src[out] = 15;
+            src[out + 1] = 14;
+            src[out + 2] = 13;
+            src[out + 3] = 108;
             continue;
           }
-          let isOuter = false;
-          let isInner = false;
-          for (let d = 1; d <= edgeWidth; d += 1) {
+          let isEdge = false;
+          for (let d = 1; d <= rim; d += 1) {
             if (
               x - d < 0 || x + d >= w || y - d < 0 || y + d >= h ||
               !selected[idx - d] || !selected[idx + d] ||
               !selected[idx - d * w] || !selected[idx + d * w]
             ) {
-              isOuter = true;
+              isEdge = true;
               break;
             }
           }
-          if (!isOuter) {
-            for (let d = edgeWidth + 1; d <= innerRim; d += 1) {
-              if (
-                x - d < 0 || x + d >= w || y - d < 0 || y + d >= h ||
-                !selected[idx - d] || !selected[idx + d] ||
-                !selected[idx - d * w] || !selected[idx + d * w]
-              ) {
-                isInner = true;
-                break;
-              }
-            }
-          }
-
-          if (isOuter) {
-            // Crisp warm terracotta-coral contour (contrasts cleanly with green, white, grey, and dark rooms)
-            src[out] = 225;
-            src[out + 1] = 86;
-            src[out + 2] = 68;
-            src[out + 3] = 235;
-          } else if (isInner) {
-            // Subtle luminous white inner halo
+          if (isEdge) {
+            // Luminous crisp white outline around the selected object
             src[out] = 255;
             src[out + 1] = 255;
             src[out + 2] = 255;
-            src[out + 3] = 210;
+            src[out + 3] = 240;
           } else {
-            // Clean, smooth translucent coral tint (no busy stripes)
-            src[out] = 225;
-            src[out + 1] = 86;
-            src[out + 2] = 68;
-            src[out + 3] = 64;
+            // Completely transparent inside — true furniture colors stay 100% visible
+            src[out + 3] = 0;
           }
         }
       }
@@ -101,7 +85,7 @@ const FurnitureMaskCanvas = forwardRef(function FurnitureMaskCanvas({ image, mas
       const r = Math.max(5, canvas.width / 135);
       context.beginPath();
       context.arc(point.x, point.y, r, 0, Math.PI * 2);
-      context.fillStyle = point.label ? "#e15644" : "#27221f";
+      context.fillStyle = point.label ? "#788e6d" : "#dc2626";
       context.fill();
       context.strokeStyle = "#ffffff";
       context.lineWidth = 2.5;

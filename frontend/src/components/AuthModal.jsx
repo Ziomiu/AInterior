@@ -129,27 +129,27 @@ export default function AuthModal() {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/40 backdrop-blur-sm px-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/45 backdrop-blur-sm p-4 overflow-y-auto"
       onClick={close}
     >
       <div
-        className="relative w-full max-w-md rounded-2xl bg-[#fbf9f4] shadow-2xl p-8 sm:p-10"
+        className="relative my-auto w-full max-w-md rounded-2xl bg-[#fbf9f4] shadow-2xl p-6 sm:p-10"
         onClick={(e) => e.stopPropagation()}
       >
         <button
           type="button"
           onClick={close}
           aria-label="Close"
-          className="absolute top-5 right-5 text-muted/60 hover:text-foreground transition-colors cursor-pointer text-xl leading-none"
+          className="absolute top-3 right-3 w-10 h-10 inline-flex items-center justify-center rounded-full text-muted/70 hover:text-foreground hover:bg-foreground/5 transition-colors cursor-pointer text-2xl leading-none"
         >
           ×
         </button>
 
-        <h2 className="font-serif text-3xl text-foreground mb-6">{isLogin ? "Login" : "Sign Up"}</h2>
+        <h2 className="font-serif text-2xl sm:text-3xl text-foreground mb-5 sm:mb-6 pr-8">{isLogin ? "Login" : "Sign Up"}</h2>
 
-        <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+        <form onSubmit={handleSubmit} className="flex flex-col gap-4 sm:gap-5">
           {!isLogin && (
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label htmlFor="first_name" className="block text-sm text-foreground mb-1.5">
                   First Name
@@ -157,6 +157,7 @@ export default function AuthModal() {
                 <Input
                   id="first_name"
                   name="first_name"
+                  autoComplete="given-name"
                   value={form.first_name}
                   onChange={handleChange}
                 />
@@ -168,6 +169,7 @@ export default function AuthModal() {
                 <Input
                   id="last_name"
                   name="last_name"
+                  autoComplete="family-name"
                   value={form.last_name}
                   onChange={handleChange}
                 />
@@ -183,6 +185,7 @@ export default function AuthModal() {
               id="email"
               name="email"
               type="email"
+              autoComplete="email"
               value={form.email}
               onChange={handleChange}
             />
@@ -196,6 +199,7 @@ export default function AuthModal() {
               id="password"
               name="password"
               type="password"
+              autoComplete={isLogin ? "current-password" : "new-password"}
               value={form.password}
               onChange={handleChange}
             />

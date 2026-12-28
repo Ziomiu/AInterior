@@ -14,7 +14,7 @@ import torch
 from PIL import Image
 
 from app.config import settings
-from app.models.classification import CLASSIFICATION_PROMPTS, rank_categories
+from app.models.classification import CLASSIFICATION_PROMPTS, fuse_qdrant_neighbors, rank_categories
 from app.models.manager import model_manager
 
 logger = logging.getLogger("matching")
@@ -42,7 +42,7 @@ class ClipEmbedder:
 
 
     @torch.inference_mode()
-    def classify_object(self, image: Image.Image) -> dict:
+    def classify_object(self, image: Image.Image, neighbors: list[dict] | None = None) -> dict:
         image_features = self.embed_image(image)
         if self._category_text_features is None:
             inputs = self.processor(
@@ -52,7 +52,10 @@ class ClipEmbedder:
             features = self.model.get_text_features(**inputs)
             features = features / features.norm(p=2, dim=-1, keepdim=True)
             self._category_text_features = features.cpu().numpy().astype(np.float32)
-        return rank_categories(self._category_text_features @ image_features)
+        sims = self._category_text_features @ image_features
+        if neighbors is not None:
+            return fuse_qdrant_neighbors(sims, neighbors)
+        return rank_categories(sims)
 
 
 def _load_clip() -> ClipEmbedder:

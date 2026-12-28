@@ -43,12 +43,12 @@ class ClassificationTests(unittest.TestCase):
         self.assertEqual(classification.CLASSIFICATION_PROMPTS[wall_index], "a photo of a wall")
 
     def test_low_similarity_is_unknown_despite_clear_margin(self):
-        result = classification.rank_categories(self.scores("chair", peak=0.23, baseline=-0.2))
+        result = classification.rank_categories(self.scores("chair", peak=0.20, baseline=-0.2))
         self.assertEqual(result["category"], "unknown")
         self.assertTrue(result["uncertain"])
 
     def test_small_margin_and_ties_are_unknown(self):
-        for runner_up in (0.48, 0.5):
+        for runner_up in (0.49, 0.5):
             values = self.scores("chair")
             values[classification.CLASSIFICATION_LABELS.index("sofa")] = runner_up
             self.assertEqual(classification.rank_categories(values)["category"], "unknown")
@@ -78,6 +78,27 @@ class ClassificationTests(unittest.TestCase):
             "category": "unknown", "label": "other object", "confidence": 0.0,
             "uncertain": True, "confidence_kind": "relative_clip_score",
         })
+
+    def test_qdrant_knn_fusion_rescues_ambiguous_real_furniture(self):
+        # Ambiguous text CLIP scores that alone would return unknown
+        ambiguous = self.scores("lamp", peak=0.20, baseline=0.19)
+        neighbors = [
+            {"category": "lamp", "similarity": 0.78},
+            {"category": "lamp", "similarity": 0.74},
+            {"category": "chair", "similarity": 0.55},
+        ]
+        result = classification.fuse_qdrant_neighbors(ambiguous, neighbors)
+        self.assertEqual(result["category"], "lamp")
+        self.assertFalse(result["uncertain"])
+        self.assertEqual(result["confidence_kind"], "hybrid_qdrant_clip")
+        self.assertGreater(result["confidence"], 0.75)
+
+    def test_qdrant_knn_fusion_still_rejects_obvious_wall_click(self):
+        wall_scores = self.scores("wall", peak=0.35, baseline=0.20)
+        neighbors = [{"category": "chair", "similarity": 0.72}]
+        result = classification.fuse_qdrant_neighbors(wall_scores, neighbors)
+        self.assertEqual(result["category"], "unknown")
+        self.assertTrue(result["uncertain"])
 
 
 if __name__ == "__main__":

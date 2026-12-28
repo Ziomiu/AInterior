@@ -118,6 +118,7 @@ export default function FurnitureReplace() {
   const [result, setResult] = useState(null);
   const [comparison, setComparison] = useState("split");
   const [busy, setBusy] = useState(false);
+  const [activeOp, setActiveOp] = useState("");
   const [status, setStatus] = useState("");
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState("");
@@ -183,7 +184,7 @@ export default function FurnitureReplace() {
         setError(typeof detail === "string" ? detail : failure.message || "Request failed");
       }
     } finally {
-      if (controllerRef.current === controller) { setBusy(false); setStatus(""); }
+      if (controllerRef.current === controller) { setBusy(false); setStatus(""); setActiveOp(""); }
     }
   };
 
@@ -199,6 +200,7 @@ export default function FurnitureReplace() {
   };
 
   const segment = nextPoints => run(async signal => {
+    setActiveOp("segment");
     setAccepted(false);
     setStatus("queued");
     const response = await axios.post("/api/furniture/segment", { image: base64(photo), points: nextPoints }, options(signal));
@@ -222,6 +224,7 @@ export default function FurnitureReplace() {
   };
 
   const match = () => run(async signal => {
+    setActiveOp("match");
     setStatus("Searching catalog");
     const response = await axios.post("/api/furniture/match", {
       image: base64(photo), mask: base64(mask), mask_job_id: maskJob,
@@ -231,6 +234,7 @@ export default function FurnitureReplace() {
   });
 
   const ingest = () => run(async signal => {
+    setActiveOp("ingest");
     setStatus("Indexing reference");
     const response = await axios.post("/api/furniture/products", {
       image: base64(productPhoto), name: productName.trim(), category: category.trim(),
@@ -240,6 +244,7 @@ export default function FurnitureReplace() {
   });
 
   const generate = () => run(async signal => {
+    setActiveOp("replace");
     if (engine === "gemini") {
       if (!geminiReady) {
         openGeminiModal();
@@ -365,13 +370,15 @@ export default function FurnitureReplace() {
             <GlassProcessingOverlay
               stage={stageLabels[status] || status || "Processing"}
               engineLabel={
-                status === "segmenting" || status === "classifying" || status === "loading_segmenter"
+                activeOp === "segment"
                   ? "SAM 2.1"
-                  : engine === "flux2"
-                    ? "FLUX.2 Klein 4B"
-                    : engine === "gemini"
-                      ? "Gemini Cloud"
-                      : "SD / BrushNet"
+                  : activeOp === "match" || activeOp === "ingest"
+                    ? "CLIP + Qdrant"
+                    : engine === "flux2"
+                      ? "FLUX.2 Klein 4B"
+                      : engine === "gemini"
+                        ? "Gemini Cloud"
+                        : "SD / BrushNet"
               }
               elapsed={elapsed}
               onCancel={() => controllerRef.current?.abort()}

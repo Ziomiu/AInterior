@@ -38,8 +38,8 @@ const FurnitureMaskCanvas = forwardRef(function FurnitureMaskCanvas({ image, mas
         selected[p] = src[i] > 127 ? 1 : 0;
       }
 
-      const stroke = Math.max(2, Math.round(w / 320));
-      const stripePeriod = Math.max(10, Math.round(w / 64));
+      const edgeWidth = Math.max(2, Math.round(w / 420));
+      const innerRim = edgeWidth + Math.max(1, Math.round(w / 520));
       for (let y = 0; y < h; y += 1) {
         for (let x = 0; x < w; x += 1) {
           const idx = y * w + x;
@@ -48,56 +48,49 @@ const FurnitureMaskCanvas = forwardRef(function FurnitureMaskCanvas({ image, mas
             src[out + 3] = 0;
             continue;
           }
-          // Check distance to mask boundary for crisp dual-contrast outline
-          let isOuterEdge = false;
-          let isInnerEdge = false;
-          for (let d = 1; d <= stroke; d += 1) {
+          let isOuter = false;
+          let isInner = false;
+          for (let d = 1; d <= edgeWidth; d += 1) {
             if (
               x - d < 0 || x + d >= w || y - d < 0 || y + d >= h ||
               !selected[idx - d] || !selected[idx + d] ||
               !selected[idx - d * w] || !selected[idx + d * w]
             ) {
-              isOuterEdge = true;
+              isOuter = true;
               break;
             }
           }
-          if (!isOuterEdge) {
-            const d2 = stroke * 2;
-            if (
-              x - d2 < 0 || x + d2 >= w || y - d2 < 0 || y + d2 >= h ||
-              !selected[idx - d2] || !selected[idx + d2] ||
-              !selected[idx - d2 * w] || !selected[idx + d2 * w]
-            ) {
-              isInnerEdge = true;
+          if (!isOuter) {
+            for (let d = edgeWidth + 1; d <= innerRim; d += 1) {
+              if (
+                x - d < 0 || x + d >= w || y - d < 0 || y + d >= h ||
+                !selected[idx - d] || !selected[idx + d] ||
+                !selected[idx - d * w] || !selected[idx + d * w]
+              ) {
+                isInner = true;
+                break;
+              }
             }
           }
 
-          if (isOuterEdge) {
-            // Dark outer contour (visible on bright/white/green walls)
-            src[out] = 17;
-            src[out + 1] = 24;
-            src[out + 2] = 39;
-            src[out + 3] = 230;
-          } else if (isInnerEdge) {
-            // Bright crisp white inner contour (visible on dark/black/green surfaces)
+          if (isOuter) {
+            // Crisp warm terracotta-coral contour (contrasts cleanly with green, white, grey, and dark rooms)
+            src[out] = 225;
+            src[out + 1] = 86;
+            src[out + 2] = 68;
+            src[out + 3] = 235;
+          } else if (isInner) {
+            // Subtle luminous white inner halo
             src[out] = 255;
             src[out + 1] = 255;
             src[out + 2] = 255;
-            src[out + 3] = 235;
+            src[out + 3] = 210;
           } else {
-            // Translucent electric indigo fill + subtle diagonal hatch (never blends with green/wood/white)
-            const onStripe = ((x + y) % stripePeriod) < Math.max(2, Math.floor(stripePeriod / 6));
-            if (onStripe) {
-              src[out] = 255;
-              src[out + 1] = 255;
-              src[out + 2] = 255;
-              src[out + 3] = 75;
-            } else {
-              src[out] = 99;
-              src[out + 1] = 102;
-              src[out + 2] = 241;
-              src[out + 3] = 82;
-            }
+            // Clean, smooth translucent coral tint (no busy stripes)
+            src[out] = 225;
+            src[out + 1] = 86;
+            src[out + 2] = 68;
+            src[out + 3] = 64;
           }
         }
       }
@@ -105,17 +98,13 @@ const FurnitureMaskCanvas = forwardRef(function FurnitureMaskCanvas({ image, mas
       context.drawImage(tinted, 0, 0);
     }
     points.forEach(point => {
-      const r = Math.max(5, canvas.width / 130);
-      context.beginPath();
-      context.arc(point.x, point.y, r + 2, 0, Math.PI * 2);
-      context.fillStyle = "rgba(17, 24, 39, 0.85)";
-      context.fill();
+      const r = Math.max(5, canvas.width / 135);
       context.beginPath();
       context.arc(point.x, point.y, r, 0, Math.PI * 2);
-      context.fillStyle = point.label ? "#6366f1" : "#dc2626";
+      context.fillStyle = point.label ? "#e15644" : "#27221f";
       context.fill();
       context.strokeStyle = "#ffffff";
-      context.lineWidth = 2;
+      context.lineWidth = 2.5;
       context.stroke();
     });
   };

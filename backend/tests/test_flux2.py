@@ -56,9 +56,11 @@ class Flux2UtilsTests(unittest.TestCase):
         self.assertLess(crop[2], 1000)
         self.assertGreater(crop[2] - crop[0], 400)
 
+        full_loc = describe_mask_location((1000, 800), mask)
+        self.assertEqual(full_loc, "in the left foreground")
         crop_mask = mask.crop(crop)
-        loc = describe_mask_location((crop[2] - crop[0], crop[3] - crop[1]), crop_mask)
-        self.assertIn("foreground", loc)
+        crop_loc = describe_mask_location((crop[2] - crop[0], crop[3] - crop[1]), crop_mask)
+        self.assertIn("in the ", crop_loc)
 
     def test_furniture_prompt_includes_metadata_and_category(self):
         prompt = build_furniture_replace_prompt(

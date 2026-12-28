@@ -46,8 +46,9 @@ _THUMBNAIL_CACHE: OrderedDict[str, str] = OrderedDict()
 _THUMBNAIL_CACHE_MAX = 256
 _KNOWN_STAGES = frozenset({
     "queued", "waiting_for_gpu", "preparing", "loading", "segmenting", "classifying",
-    "cleaning", "generating", "compositing", "saving", "done", "failed",
+    "cleaning", "generating", "harmonizing", "compositing", "saving", "done", "failed",
 })
+_flux2_tasks: set[asyncio.Task] = set()
 
 
 async def _service(
@@ -171,7 +172,7 @@ async def _owned_job(job_id: UUID, current_user: dict):
 
 
 async def _refresh(job: dict) -> dict:
-    if job["status"] in ("done", "failed"):
+    if job["status"] in ("done", "failed") or job.get("operation") == "replace_flux2":
         return job
     upstream = await _service("GET", f"/v1/jobs/{job['_id']}")
     status = upstream.get("status")
@@ -257,6 +258,8 @@ async def job_status(job_id: UUID, current_user: dict = Depends(get_current_user
             for field in ("classification", "mask_review_required"):
                 if field in upstream:
                     result[field] = upstream[field]
+        elif job["operation"] == "replace_flux2":
+            result = {**upstream, **job["metadata"]}
         else:
             result = {"image": await _asset(upstream["result_url"]), "elapsed_seconds": upstream.get("elapsed_seconds"), **job["metadata"]}
     response = {"job_id": job["_id"], "status": job["status"], "result": result, "error": job.get("error")}
@@ -351,39 +354,47 @@ async def replace(req: FurnitureReplaceRequest, current_user: dict = Depends(get
     return await _submit("replace", payload, current_user, dimensions, metadata)
 
 
-@furniture_router.post("/replace/flux2")
-async def replace_flux2(req: FurnitureFlux2ReplaceRequest, current_user: dict = Depends(get_current_user)):
+def _decode_rgb_exif(data: str) -> Image.Image:
+    raw = base64.b64decode(data)
+    with Image.open(BytesIO(raw)) as img:
+        return ImageOps.exif_transpose(img).convert("RGB")
+
+
+async def _run_flux2_job(
+    job_id: str,
+    user_id,
+    req: FurnitureFlux2ReplaceRequest,
+    mask_ref: dict,
+    product_record: dict | None,
+):
     started = datetime.now(timezone.utc)
-    mask_ref, _ = await _mask(req, current_user)
-    product_record = None
-    if req.product_id is not None:
-        product_record = await products_collection.find_one({"_id": str(UUID(str(req.product_id)))})
-        if not _can_access_product(product_record, current_user):
-            raise HTTPException(404, "Reference product not found")
-
-    mask_b64 = mask_ref["image_base64"] if "image_base64" in mask_ref else await _asset(mask_ref["image_url"])
-    room_img = await asyncio.to_thread(string_to_image, req.image)
-    mask_img = await asyncio.to_thread(string_to_image, mask_b64)
-
-    crop_box = await asyncio.to_thread(compute_context_crop, room_img.size, mask_img)
-    crop_img = room_img.crop(crop_box)
-    crop_mask = mask_img.resize(room_img.size, Image.NEAREST).crop(crop_box)
-    location = await asyncio.to_thread(describe_mask_location, crop_img.size, crop_mask)
-    work_w, work_h = fit_flux2_dimensions(crop_img.width, crop_img.height, max_side=768)
-
-    os.makedirs("input_images", exist_ok=True)
-    room_name = f"flux2_room_{uuid4().hex}.png"
-    room_path = os.path.join("input_images", room_name)
-    ref_name = None
+    room_path = None
     ref_path = None
     try:
+        await jobs_collection.update_one(
+            {"_id": job_id, "user_id": user_id},
+            {"$set": {"status": "running", "stage": "preparing"}},
+        )
+        mask_b64 = mask_ref["image_base64"] if "image_base64" in mask_ref else await _asset(mask_ref["image_url"])
+        room_img = await asyncio.to_thread(_decode_rgb_exif, req.image)
+        mask_img = await asyncio.to_thread(_decode_rgb_exif, mask_b64)
+
+        crop_box = await asyncio.to_thread(compute_context_crop, room_img.size, mask_img)
+        crop_img = room_img.crop(crop_box)
+        crop_mask = mask_img.resize(room_img.size, Image.NEAREST).crop(crop_box)
+        location = await asyncio.to_thread(describe_mask_location, crop_img.size, crop_mask)
+        work_w, work_h = fit_flux2_dimensions(crop_img.width, crop_img.height, max_side=768)
+
+        os.makedirs("input_images", exist_ok=True)
+        room_name = f"flux2_room_{uuid4().hex}.png"
+        room_path = os.path.join("input_images", room_name)
         await asyncio.to_thread(
             crop_img.resize((work_w, work_h), Image.LANCZOS).save,
             room_path,
         )
 
+        ref_name = None
         if req.mode == "reference":
-            # Prefer full-resolution catalog image from furniture-replace over thumbnail
             ref_b64 = None
             if req.product_id is not None:
                 try:
@@ -395,7 +406,7 @@ async def replace_flux2(req: FurnitureFlux2ReplaceRequest, current_user: dict = 
             if not ref_b64:
                 raise HTTPException(400, "Reference product image is required")
             await asyncio.to_thread(_validate_image, ref_b64)
-            ref_img = await asyncio.to_thread(string_to_image, ref_b64)
+            ref_img = await asyncio.to_thread(_decode_rgb_exif, ref_b64)
             ref_img.thumbnail((512, 512), Image.LANCZOS)
             canvas = Image.new("RGB", (512, 512), (255, 255, 255))
             canvas.paste(ref_img, ((512 - ref_img.width) // 2, (512 - ref_img.height) // 2))
@@ -430,9 +441,83 @@ async def replace_flux2(req: FurnitureFlux2ReplaceRequest, current_user: dict = 
             seed=req.seed,
             ref_image_name=ref_name,
         )
+        await jobs_collection.update_one(
+            {"_id": job_id, "user_id": user_id},
+            {"$set": {"stage": "generating"}},
+        )
         from controllers.model import get_image as run_comfyui_workflow
 
-        generated_b64 = await run_comfyui_workflow(workflow, current_user["_id"], "furniture-flux2")
+        generated_b64 = await run_comfyui_workflow(workflow, user_id, "furniture-flux2")
+
+        await jobs_collection.update_one(
+            {"_id": job_id, "user_id": user_id},
+            {"$set": {"stage": "harmonizing" if req.harmonize_lighting else "compositing"}},
+        )
+        generated_crop = await asyncio.to_thread(string_to_image, generated_b64)
+        final_img = await asyncio.to_thread(
+            blend_context_replacement,
+            room_img,
+            generated_crop,
+            crop_box,
+            mask_img,
+            req.mask_growth,
+            req.edge_blend,
+            18.0,
+            req.harmonize_lighting,
+        )
+        final_b64 = await asyncio.to_thread(image_to_string, final_img)
+        elapsed_seconds = round((datetime.now(timezone.utc) - started).total_seconds(), 1)
+
+        await jobs_collection.update_one(
+            {"_id": job_id, "user_id": user_id},
+            {"$set": {"stage": "saving"}},
+        )
+        image_id = None
+        if req.save_to_gallery:
+            saved_id = await save_image_record(
+                user_id=str(user_id),
+                image_base64=final_b64,
+                metadata={
+                    "mode": "furniture-replace",
+                    "replacement_mode": req.mode,
+                    "model": FLUX2_MODEL_ID,
+                    "prompt": req.prompt or "",
+                    "reference_name": req.reference_name,
+                    "seed": req.seed,
+                    "harmonize_lighting": req.harmonize_lighting,
+                    "width": room_img.width,
+                    "height": room_img.height,
+                },
+            )
+            image_id = str(saved_id)
+
+        await jobs_collection.update_one(
+            {"_id": job_id, "user_id": user_id},
+            {
+                "$set": {
+                    "status": "done",
+                    "stage": "done",
+                    "service_result": {
+                        "image": final_b64,
+                        "image_id": image_id,
+                        "elapsed_seconds": elapsed_seconds,
+                        "seed": req.seed,
+                        "model": FLUX2_MODEL_ID,
+                    },
+                }
+            },
+        )
+    except HTTPException as exc:
+        await jobs_collection.update_one(
+            {"_id": job_id, "user_id": user_id},
+            {"$set": {"status": "failed", "stage": "failed", "error": str(exc.detail)[:500]}},
+        )
+    except Exception as exc:
+        logger.exception("FLUX.2 furniture replacement job %s failed", job_id)
+        await jobs_collection.update_one(
+            {"_id": job_id, "user_id": user_id},
+            {"$set": {"status": "failed", "stage": "failed", "error": str(exc)[:500] or "FLUX.2 generation failed"}},
+        )
     finally:
         for temp_path in (room_path, ref_path):
             if temp_path and os.path.exists(temp_path):
@@ -441,44 +526,40 @@ async def replace_flux2(req: FurnitureFlux2ReplaceRequest, current_user: dict = 
                 except OSError:
                     pass
 
-    generated_crop = await asyncio.to_thread(string_to_image, generated_b64)
-    final_img = await asyncio.to_thread(
-        blend_context_replacement,
-        room_img,
-        generated_crop,
-        crop_box,
-        mask_img,
-        req.mask_growth,
-        req.edge_blend,
+
+@furniture_router.post("/replace/flux2")
+async def replace_flux2(req: FurnitureFlux2ReplaceRequest, current_user: dict = Depends(get_current_user)):
+    mask_ref, dimensions = await _mask(req, current_user)
+    product_record = None
+    if req.product_id is not None:
+        product_record = await products_collection.find_one({"_id": str(UUID(str(req.product_id)))})
+        if not _can_access_product(product_record, current_user):
+            raise HTTPException(404, "Reference product not found")
+
+    await jobs_collection.create_index("expires_at", expireAfterSeconds=0)
+    job_id = str(uuid4())
+    now = datetime.now(timezone.utc)
+    metadata = req.model_dump(mode="json", exclude={"image", "mask", "mask_job_id", "reference_image"})
+    await jobs_collection.insert_one({
+        "_id": job_id,
+        "user_id": current_user["_id"],
+        "operation": "replace_flux2",
+        "status": "queued",
+        "stage": "queued",
+        "dimensions": list(dimensions),
+        "metadata": metadata,
+        "gallery_id": ObjectId(),
+        "created_at": now,
+        "expires_at": now + timedelta(days=2),
+        "image_hash": hashlib.sha256(req.image.encode("ascii")).hexdigest(),
+    })
+
+    task = asyncio.create_task(
+        _run_flux2_job(job_id, current_user["_id"], req, mask_ref, product_record)
     )
-    final_b64 = await asyncio.to_thread(image_to_string, final_img)
-    elapsed_seconds = round((datetime.now(timezone.utc) - started).total_seconds(), 1)
-
-    image_id = None
-    if req.save_to_gallery:
-        saved_id = await save_image_record(
-            user_id=str(current_user["_id"]),
-            image_base64=final_b64,
-            metadata={
-                "mode": "furniture-replace",
-                "replacement_mode": req.mode,
-                "model": FLUX2_MODEL_ID,
-                "prompt": req.prompt or "",
-                "reference_name": req.reference_name,
-                "seed": req.seed,
-                "width": room_img.width,
-                "height": room_img.height,
-            },
-        )
-        image_id = str(saved_id)
-
-    return {
-        "image": final_b64,
-        "image_id": image_id,
-        "elapsed_seconds": elapsed_seconds,
-        "seed": req.seed,
-        "model": FLUX2_MODEL_ID,
-    }
+    _flux2_tasks.add(task)
+    task.add_done_callback(_flux2_tasks.discard)
+    return {"job_id": job_id, "status": "queued"}
 
 
 @furniture_router.post("/jobs/{job_id}/save")

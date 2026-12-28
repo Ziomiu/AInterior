@@ -19,7 +19,25 @@ const stageLabels = {
   loading_classifier: "Loading recognition model", classifying: "Recognizing furniture",
   loading_cleaner: "Loading cleanup model", cleaning: "Removing furniture",
   loading_generator: "Loading replacement model", generating: "Generating replacement",
+  harmonizing: "Harmonizing lighting & shadows",
   compositing: "Blending replacement", saving: "Saving image", running: "Processing",
+};
+const ENGINE_META = {
+  flux2: {
+    label: "FLUX.2 Klein 4B",
+    tier: "Recommended · Best local (Free)",
+    description: "Open-source 4-step model · 3D perspective matching, lighting harmonization & pixel-exact background.",
+  },
+  gemini: {
+    label: "Gemini Cloud (Nano Banana)",
+    tier: "Highest quality · Paid API / BYOK",
+    description: "Google cloud multimodal image generation · uses your API key or optional server daily quota.",
+  },
+  local: {
+    label: "SD 1.5 / SDXL (BrushNet / IP-Adapter)",
+    tier: "Fast legacy · Low VRAM",
+    description: "Lightweight local Stable Diffusion baseline for quick drafts and thesis comparison.",
+  },
 };
 const categoryAliases = {
   armchair: "chair", chairs: "chair", couch: "sofa", sofas: "sofa",
@@ -107,6 +125,7 @@ export default function FurnitureReplace() {
   const [saved, setSaved] = useState(false);
   const [engine, setEngine] = useState("flux2");
   const [geminiModel, setGeminiModel] = useState("gemini-3.1-flash-image-preview");
+  const [harmonizeLighting, setHarmonizeLighting] = useState(true);
   const [stylingNote, setStylingNote] = useState("");
   const controllerRef = useRef(null);
   const editorRef = useRef(null);
@@ -249,7 +268,7 @@ export default function FurnitureReplace() {
     const nextSeed = randomSeed ? Math.floor(Math.random() * 4294967296) : Number(seed);
     setSeed(nextSeed); setResult(null); setSaved(false);
     if (engine === "flux2") {
-      setStatus("Generating with FLUX.2 Klein 4B");
+      setStatus("queued");
       const targetCat = classification && !classification.uncertain ? classification.category : undefined;
       const response = await axios.post("/api/furniture/replace/flux2", {
         image: base64(photo), mask: base64(mask), mask_job_id: maskJob, mode,
@@ -257,10 +276,12 @@ export default function FurnitureReplace() {
         product_id: mode === "reference" ? selected.product_id : undefined,
         reference_name: mode === "reference" ? selected.name : undefined,
         target_category: targetCat,
-        seed: nextSeed, mask_growth: Number(growth), edge_blend: Number(edgeBlend), save_to_gallery: true,
+        seed: nextSeed, mask_growth: Number(growth), edge_blend: Number(edgeBlend),
+        harmonize_lighting: harmonizeLighting, save_to_gallery: true,
       }, options(signal));
-      setResult({ ...response.data, provider: "flux2" });
-      setSaved(Boolean(response.data.image_id));
+      const outcome = await waitForFurnitureJob(response.data.job_id, signal, setStatus);
+      setResult({ ...outcome, provider: "flux2", jobId: response.data.job_id });
+      setSaved(Boolean(outcome.image_id));
       setComparison("split");
       return;
     }
@@ -392,34 +413,6 @@ export default function FurnitureReplace() {
       </section>
       <aside aria-label="Replacement panel" className="min-w-0 space-y-5 lg:border-l lg:border-foreground/10 lg:pl-6">
         <h2 className="font-serif text-xl font-semibold">Replacement</h2>
-        <div role="tablist" aria-label="Replacement engine" className="grid grid-cols-3 border border-foreground/20 rounded-sm">
-          {[["flux2", "FLUX.2 Klein"], ["local", "SD / BrushNet"], ["gemini", "Gemini Cloud"]].map(([value, label]) => (
-            <button role="tab" aria-selected={engine === value} disabled={busy} key={value} onClick={() => setEngine(value)}
-              className={`px-2 py-1.5 text-xs uppercase tracking-wider ${engine === value ? "bg-accent text-accent-foreground" : "hover:bg-foreground/5"}`}>{label}</button>
-          ))}
-        </div>
-        {engine === "flux2" && (
-          <p className="text-xs text-muted border-l-2 border-accent/60 pl-2.5">
-            Recommended · Context-cropped FLUX.2 Klein 4B with 3D perspective matching and pixel-exact background preservation.
-          </p>
-        )}
-        {engine === "gemini" && (
-          <div className="space-y-2 rounded-md border border-foreground/10 p-3 text-sm">
-            <label className="block text-xs text-muted">Gemini model</label>
-            <select aria-label="Gemini model" value={geminiModel} onChange={event => setGeminiModel(event.target.value)} disabled={busy}
-              className="w-full text-sm bg-transparent border border-foreground/15 rounded-sm px-2 py-1.5">
-              {(geminiStatus?.models || []).map(model => (
-                <option key={model.id} value={model.id}>{model.label}</option>
-              ))}
-            </select>
-            <div className="flex items-center justify-between text-xs text-muted">
-              <span>{geminiReady ? (usingAdmin ? "Server daily quota" : "Using your API key") : "No API key configured"}</span>
-              <button type="button" onClick={openGeminiModal} className="underline underline-offset-2 text-foreground cursor-pointer">
-                {geminiReady ? "Settings" : "Add key"}
-              </button>
-            </div>
-          </div>
-        )}
         <div role="tablist" aria-label="Replacement mode" className="grid grid-cols-2 border border-foreground/20 rounded-sm">
           {["reference", "prompt"].map(tab => <button role="tab" aria-selected={mode === tab} disabled={busy} key={tab} onClick={() => { setMode(tab); if (tab === "reference") setQuality("balanced"); }} className={`px-3 py-2 text-sm ${mode === tab ? "bg-foreground text-background" : "hover:bg-foreground/5"}`}>{tab === "reference" ? "Catalog" : "Description"}</button>)}
         </div>
@@ -473,9 +466,15 @@ export default function FurnitureReplace() {
           )}
           {selected?.source_url?.startsWith("https://www.ikea.com/") && <a href={selected.source_url} target="_blank" rel="noopener noreferrer" className="block text-sm underline underline-offset-4">IKEA product details</a>}
         </>}
-        <Button className="w-full !tracking-normal !text-sm !normal-case" variant="accent" icon={<LuSparkles />} onClick={generate} disabled={busy || !canGenerate}>
-          {engine === "gemini" ? "Replace with Gemini" : engine === "flux2" ? "Replace with FLUX.2" : "Replace"}
-        </Button>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-xs text-muted">
+            <span>Model: <strong className="text-foreground">{ENGINE_META[engine].label}</strong></span>
+            <span>{ENGINE_META[engine].tier}</span>
+          </div>
+          <Button className="w-full !tracking-normal !text-sm !normal-case" variant="accent" icon={<LuSparkles />} onClick={generate} disabled={busy || !canGenerate}>
+            {engine === "gemini" ? "Replace with Gemini" : "Replace"}
+          </Button>
+        </div>
         {mode === "reference" && <details className="border-y border-foreground/15 py-3"><summary className="cursor-pointer text-sm">Add reference</summary><div className="space-y-3 pt-3">
             <input aria-label="Reference photo" type="file" accept="image/*" disabled={busy} className="w-full text-sm" onChange={async event => {
               const file = event.target.files?.[0]; if (!file) return;
@@ -486,8 +485,60 @@ export default function FurnitureReplace() {
             <Input aria-label="Category" placeholder="Category" value={category} onChange={event => setCategory(event.target.value)} disabled={busy} />
             <Button variant="outline" onClick={ingest} disabled={busy || !available || !productPhoto || !productName.trim() || !category.trim()}>Add reference</Button>
           </div></details>}
-        {engine !== "gemini" && <details className="border-b border-foreground/15 pb-3"><summary className="text-sm cursor-pointer">Advanced settings</summary>
+        <details className="border-b border-foreground/15 pb-3"><summary className="text-sm cursor-pointer">Parameters &amp; model</summary>
           <div className="space-y-4 pt-4">
+            <fieldset disabled={busy} className="space-y-2">
+              <legend className="text-sm font-medium mb-1">Generation model</legend>
+              <div className="space-y-2">
+                {["flux2", "gemini", "local"].map(key => (
+                  <button
+                    type="button"
+                    key={key}
+                    aria-pressed={engine === key}
+                    onClick={() => setEngine(key)}
+                    className={`w-full text-left rounded-md border p-2.5 transition cursor-pointer ${
+                      engine === key
+                        ? "border-accent bg-accent/10 ring-1 ring-accent"
+                        : "border-foreground/15 hover:bg-foreground/5"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-medium">{ENGINE_META[key].label}</span>
+                      <span className="text-[11px] rounded-full border border-foreground/15 px-2 py-0.5 text-muted shrink-0">
+                        {ENGINE_META[key].tier}
+                      </span>
+                    </div>
+                    <p className="text-xs text-muted mt-1">{ENGINE_META[key].description}</p>
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+
+            {engine === "gemini" && (
+              <div className="space-y-2 rounded-md border border-foreground/10 p-3 text-sm">
+                <label className="block text-xs text-muted">Gemini model variant</label>
+                <select aria-label="Gemini model" value={geminiModel} onChange={event => setGeminiModel(event.target.value)} disabled={busy}
+                  className="w-full text-sm bg-transparent border border-foreground/15 rounded-sm px-2 py-1.5">
+                  {(geminiStatus?.models || []).map(model => (
+                    <option key={model.id} value={model.id}>{model.label}</option>
+                  ))}
+                </select>
+                <div className="flex items-center justify-between text-xs text-muted">
+                  <span>{geminiReady ? (usingAdmin ? "Server daily quota" : "Using your API key") : "No API key configured"}</span>
+                  <button type="button" onClick={openGeminiModal} className="underline underline-offset-2 text-foreground cursor-pointer">
+                    {geminiReady ? "Key settings" : "Add API key"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {engine === "flux2" && (
+              <label className="flex items-center justify-between text-sm" htmlFor="harmonize-lighting">
+                <span>Lighting &amp; shadow harmonization</span>
+                <input id="harmonize-lighting" type="checkbox" checked={harmonizeLighting} disabled={busy} onChange={event => setHarmonizeLighting(event.target.checked)} className="w-4 h-4 accent-accent" />
+              </label>
+            )}
+
             {engine === "local" && mode === "prompt" && <fieldset disabled={busy} className="space-y-2"><legend className="text-sm mb-2">Generation profile</legend><div className="flex border border-foreground/20 rounded-sm">
               {["balanced", "quality"].map(profile => <button type="button" key={profile} aria-pressed={quality === profile} onClick={() => setQuality(profile)} className={`flex-1 p-2 text-sm capitalize ${quality === profile ? "bg-accent text-accent-foreground" : "hover:bg-foreground/5"}`}>{profile}</button>)}
             </div></fieldset>}
@@ -495,14 +546,16 @@ export default function FurnitureReplace() {
               <label className="block text-sm">Steps: {steps}<input aria-label="Steps" type="range" min="12" max="50" value={steps} disabled={busy} onChange={event => setSteps(event.target.value)} className="block w-full mt-2 accent-accent" /></label>
               <label className="block text-sm">Guidance: {guidance}<input aria-label="Guidance" type="range" min="1" max="15" step="0.5" value={guidance} disabled={busy} onChange={event => setGuidance(event.target.value)} className="block w-full mt-2 accent-accent" /></label>
             </>}
-            <label className="block text-sm">Mask expansion: {growth}<input aria-label="Mask expansion" type="range" min="0" max="24" value={growth} disabled={busy} onChange={event => { setGrowth(event.target.value); }} className="block w-full mt-2 accent-accent" /></label>
-            {engine === "flux2" && <label className="block text-sm">Edge blend: {edgeBlend}px<input aria-label="Edge blend" type="range" min="0" max="24" value={edgeBlend} disabled={busy} onChange={event => setEdgeBlend(event.target.value)} className="block w-full mt-2 accent-accent" /></label>}
-            {engine === "local" && mode === "reference" && <label className="block text-sm">Reference strength: {ipScale}<input aria-label="Reference strength" type="range" min="0" max="1.5" step="0.05" value={ipScale} disabled={busy} onChange={event => setIpScale(event.target.value)} className="block w-full mt-2 accent-accent" /></label>}
-            <label className="flex items-center justify-between text-sm" htmlFor="random-seed">Random seed<input id="random-seed" type="checkbox" checked={randomSeed} disabled={busy} onChange={event => setRandomSeed(event.target.checked)} className="w-4 h-4 accent-accent" /></label>
-            <label className="block text-sm space-y-2"><span>Seed</span><Input type="number" aria-label="Seed" min="0" max="4294967295" value={seed} disabled={busy || randomSeed} onChange={event => setSeed(event.target.value)} /></label>
-            {engine === "local" && <label className="block text-sm space-y-2"><span>Negative prompt</span><Input aria-label="Negative prompt" value={negative} disabled={busy} onChange={event => setNegative(event.target.value)} /></label>}
+            {engine !== "gemini" && <>
+              <label className="block text-sm">Mask expansion: {growth}<input aria-label="Mask expansion" type="range" min="0" max="24" value={growth} disabled={busy} onChange={event => { setGrowth(event.target.value); }} className="block w-full mt-2 accent-accent" /></label>
+              {engine === "flux2" && <label className="block text-sm">Edge blend: {edgeBlend}px<input aria-label="Edge blend" type="range" min="0" max="24" value={edgeBlend} disabled={busy} onChange={event => setEdgeBlend(event.target.value)} className="block w-full mt-2 accent-accent" /></label>}
+              {engine === "local" && mode === "reference" && <label className="block text-sm">Reference strength: {ipScale}<input aria-label="Reference strength" type="range" min="0" max="1.5" step="0.05" value={ipScale} disabled={busy} onChange={event => setIpScale(event.target.value)} className="block w-full mt-2 accent-accent" /></label>}
+              <label className="flex items-center justify-between text-sm" htmlFor="random-seed">Random seed<input id="random-seed" type="checkbox" checked={randomSeed} disabled={busy} onChange={event => setRandomSeed(event.target.checked)} className="w-4 h-4 accent-accent" /></label>
+              <label className="block text-sm space-y-2"><span>Seed</span><Input type="number" aria-label="Seed" min="0" max="4294967295" value={seed} disabled={busy || randomSeed} onChange={event => setSeed(event.target.value)} /></label>
+              {engine === "local" && <label className="block text-sm space-y-2"><span>Negative prompt</span><Input aria-label="Negative prompt" value={negative} disabled={busy} onChange={event => setNegative(event.target.value)} /></label>}
+            </>}
           </div>
-        </details>}
+        </details>
       </aside>
     </div>
   </div>;

@@ -92,7 +92,7 @@ class Flux2UtilsTests(unittest.TestCase):
             for y in range(0, 10):
                 gen_crop.putpixel((x, y), (255, 0, 0))
 
-        out = blend_context_replacement(orig, gen_crop, crop_box, mask, mask_growth=4, feather=2)
+        out = blend_context_replacement(orig, gen_crop, crop_box, mask, mask_growth=4, feather=2, harmonize_lighting=False)
         arr = np.array(out)
         # Pixel outside crop is 100% untouched
         self.assertTrue((arr[5, 5] == [20, 30, 40]).all())
@@ -102,6 +102,23 @@ class Flux2UtilsTests(unittest.TestCase):
         self.assertGreater(int(arr[130, 100, 0]), 190)
         # Taller headrest 10px above SAM mask (y=90 in full image -> y=70 in crop) IS preserved!
         self.assertGreater(int(arr[90, 100, 0]), 180)
+
+    def test_blend_harmonization_and_contact_shadow_preservation(self):
+        orig = Image.new("RGB", (200, 200), (140, 140, 140))
+        mask = Image.new("L", (200, 200), 0)
+        for x in range(70, 130):
+            for y in range(80, 140):
+                mask.putpixel((x, y), 255)
+        crop_box = (10, 10, 190, 190)
+        gen_crop = Image.new("RGB", (180, 180), (140, 140, 140))
+        # Subtle floor contact shadow (delta=12, below diff_threshold=18) below the chair
+        for x in range(60, 120):
+            for y in range(132, 148):
+                gen_crop.putpixel((x, y), (125, 125, 125))
+        out = blend_context_replacement(orig, gen_crop, crop_box, mask, mask_growth=0, feather=1, diff_threshold=18.0, harmonize_lighting=True)
+        arr = np.array(out)
+        # Contact shadow pixel (y=150 in full image -> y=140 in crop) is darkened relative to 140
+        self.assertLess(int(arr[150, 100, 0]), 135)
 
     def test_composite_preserves_unmasked_pixels_byte_for_byte(self):
         orig = Image.new("RGB", (32, 32), (10, 20, 30))

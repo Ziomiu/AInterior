@@ -24,26 +24,95 @@ const FurnitureMaskCanvas = forwardRef(function FurnitureMaskCanvas({ image, mas
     context.clearRect(0, 0, canvas.width, canvas.height);
     context.drawImage(photo, 0, 0, canvas.width, canvas.height);
     if (maskRef.current) {
+      const w = canvas.width;
+      const h = canvas.height;
       const tinted = document.createElement("canvas");
-      tinted.width = canvas.width;
-      tinted.height = canvas.height;
+      tinted.width = w;
+      tinted.height = h;
       const overlay = tinted.getContext("2d");
-      overlay.drawImage(maskRef.current, 0, 0);
-      const pixels = overlay.getImageData(0, 0, tinted.width, tinted.height);
-      for (let index = 0; index < pixels.data.length; index += 4) {
-        const selected = pixels.data[index] > 127;
-        pixels.data[index] = 120;
-        pixels.data[index + 1] = 142;
-        pixels.data[index + 2] = 109;
-        pixels.data[index + 3] = selected ? 125 : 0;
+      overlay.drawImage(maskRef.current, 0, 0, w, h);
+      const pixels = overlay.getImageData(0, 0, w, h);
+      const src = pixels.data;
+      const selected = new Uint8Array(w * h);
+      for (let i = 0, p = 0; i < src.length; i += 4, p += 1) {
+        selected[p] = src[i] > 127 ? 1 : 0;
+      }
+
+      const stroke = Math.max(2, Math.round(w / 320));
+      const stripePeriod = Math.max(10, Math.round(w / 64));
+      for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+          const idx = y * w + x;
+          const out = idx * 4;
+          if (!selected[idx]) {
+            src[out + 3] = 0;
+            continue;
+          }
+          // Check distance to mask boundary for crisp dual-contrast outline
+          let isOuterEdge = false;
+          let isInnerEdge = false;
+          for (let d = 1; d <= stroke; d += 1) {
+            if (
+              x - d < 0 || x + d >= w || y - d < 0 || y + d >= h ||
+              !selected[idx - d] || !selected[idx + d] ||
+              !selected[idx - d * w] || !selected[idx + d * w]
+            ) {
+              isOuterEdge = true;
+              break;
+            }
+          }
+          if (!isOuterEdge) {
+            const d2 = stroke * 2;
+            if (
+              x - d2 < 0 || x + d2 >= w || y - d2 < 0 || y + d2 >= h ||
+              !selected[idx - d2] || !selected[idx + d2] ||
+              !selected[idx - d2 * w] || !selected[idx + d2 * w]
+            ) {
+              isInnerEdge = true;
+            }
+          }
+
+          if (isOuterEdge) {
+            // Dark outer contour (visible on bright/white/green walls)
+            src[out] = 17;
+            src[out + 1] = 24;
+            src[out + 2] = 39;
+            src[out + 3] = 230;
+          } else if (isInnerEdge) {
+            // Bright crisp white inner contour (visible on dark/black/green surfaces)
+            src[out] = 255;
+            src[out + 1] = 255;
+            src[out + 2] = 255;
+            src[out + 3] = 235;
+          } else {
+            // Translucent electric indigo fill + subtle diagonal hatch (never blends with green/wood/white)
+            const onStripe = ((x + y) % stripePeriod) < Math.max(2, Math.floor(stripePeriod / 6));
+            if (onStripe) {
+              src[out] = 255;
+              src[out + 1] = 255;
+              src[out + 2] = 255;
+              src[out + 3] = 75;
+            } else {
+              src[out] = 99;
+              src[out + 1] = 102;
+              src[out + 2] = 241;
+              src[out + 3] = 82;
+            }
+          }
+        }
       }
       overlay.putImageData(pixels, 0, 0);
       context.drawImage(tinted, 0, 0);
     }
     points.forEach(point => {
+      const r = Math.max(5, canvas.width / 130);
       context.beginPath();
-      context.arc(point.x, point.y, Math.max(5, canvas.width / 130), 0, Math.PI * 2);
-      context.fillStyle = point.label ? "#788e6d" : "#b74b42";
+      context.arc(point.x, point.y, r + 2, 0, Math.PI * 2);
+      context.fillStyle = "rgba(17, 24, 39, 0.85)";
+      context.fill();
+      context.beginPath();
+      context.arc(point.x, point.y, r, 0, Math.PI * 2);
+      context.fillStyle = point.label ? "#6366f1" : "#dc2626";
       context.fill();
       context.strokeStyle = "#ffffff";
       context.lineWidth = 2;

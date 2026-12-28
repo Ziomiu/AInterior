@@ -207,6 +207,49 @@ def build_flux2_edit_workflow(
     return workflow
 
 
+def _rgb_to_lab_approx(rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Fast opponent-color (luminance, warm-cool, green-magenta) space for lighting alignment."""
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    rg = r - g
+    yb = 0.5 * (r + g) - b
+    return lum, rg, yb
+
+
+def harmonize_lighting_and_shadows(
+    orig_crop: np.ndarray,
+    gen_crop: np.ndarray,
+    context_ring: np.ndarray,
+    strength: float = 0.55,
+) -> np.ndarray:
+    """
+    Align color temperature and ambient exposure of the generated crop to the
+    unchanged room border ring, preventing warm/cool lighting seams while
+    preserving the replacement furniture's true colors.
+    """
+    if strength <= 0 or not np.any(context_ring):
+        return gen_crop
+
+    o_lum, o_rg, o_yb = _rgb_to_lab_approx(orig_crop)
+    g_lum, g_rg, g_yb = _rgb_to_lab_approx(gen_crop)
+
+    # Match ambient exposure & white balance gently using the untouched ring
+    d_lum = float(np.mean(o_lum[context_ring]) - np.mean(g_lum[context_ring]))
+    d_rg = float(np.mean(o_rg[context_ring]) - np.mean(g_rg[context_ring]))
+    d_yb = float(np.mean(o_yb[context_ring]) - np.mean(g_yb[context_ring]))
+
+    # Clamp shifts so extreme crops never tint furniture unnaturally
+    d_lum = float(np.clip(d_lum, -18.0, 18.0)) * strength
+    d_rg = float(np.clip(d_rg, -12.0, 12.0)) * strength
+    d_yb = float(np.clip(d_yb, -12.0, 12.0)) * strength
+
+    adj = gen_crop.copy()
+    adj[..., 0] += d_lum + 0.5 * d_rg + 0.35 * d_yb
+    adj[..., 1] += d_lum - 0.5 * d_rg + 0.35 * d_yb
+    adj[..., 2] += d_lum - 0.65 * d_yb
+    return np.clip(adj, 0.0, 255.0)
+
+
 def blend_context_replacement(
     original: Image.Image,
     generated_crop: Image.Image,
@@ -215,15 +258,18 @@ def blend_context_replacement(
     mask_growth: int = 10,
     feather: int = 10,
     diff_threshold: float = 18.0,
+    harmonize_lighting: bool = True,
 ) -> Image.Image:
     """
     Blend a generated context crop back into the full-resolution original room.
 
-    Uses a diff-aware union mask inside a generous allowed zone around the
-    selected furniture:
+    Uses a diff-aware union mask + contact-shadow preservation + optional ambient
+    lighting harmonization inside a generous allowed zone around the selected
+    furniture:
     - Always replaces the dilated SAM mask (removes old furniture cleanly).
-    - Preserves taller/wider replacement silhouettes and realistic cast shadows
-      detected via pixel difference inside the allowed zone.
+    - Preserves taller/wider replacement silhouettes and realistic floor contact
+      shadows detected via pixel & luminance difference inside the allowed zone.
+    - Aligns ambient exposure/color temperature to the untouched border ring.
     - Keeps every untouched room pixel byte-for-byte identical at original
       resolution (zero background drift).
     """
@@ -248,6 +294,7 @@ def blend_context_replacement(
     # floor shadows are preserved without letting distant objects drift.
     mbox = mask_bbox(mask_crop)
     allowed_zone = np.zeros((ch, cw), dtype=bool)
+    shadow_zone = np.zeros((ch, cw), dtype=bool)
     if mbox is not None:
         mx1, my1, mx2, my2 = mbox
         mbw = mx2 - mx1
@@ -262,14 +309,28 @@ def blend_context_replacement(
         ax2 = min(cw, mx2 + pad_x)
         ay2 = min(ch, my2 + pad_y_bottom)
         allowed_zone[ay1:ay2, ax1:ax2] = True
+        # Floor contact-shadow zone near the bottom of the furniture
+        sy1 = max(ay1, my1 + int(mbh * 0.65))
+        shadow_zone[sy1:ay2, ax1:ax2] = True
     else:
         allowed_zone[:, :] = True
 
-    # Detect actual generated object/shadow pixels inside the allowed zone
     orig_arr = np.array(orig_crop, dtype=np.float32)
     gen_arr = np.array(gen_resized, dtype=np.float32)
+
+    if harmonize_lighting:
+        context_ring = (~allowed_zone)
+        if np.sum(context_ring) < 64:
+            context_ring = ~base_region
+        gen_arr = harmonize_lighting_and_shadows(orig_arr, gen_arr, context_ring)
+
+    # Detect actual generated object/shadow pixels inside the allowed zone
     delta = np.mean(np.abs(gen_arr - orig_arr), axis=2)
-    changed = (delta >= diff_threshold) & allowed_zone
+    orig_lum = 0.299 * orig_arr[..., 0] + 0.587 * orig_arr[..., 1] + 0.114 * orig_arr[..., 2]
+    gen_lum = 0.299 * gen_arr[..., 0] + 0.587 * gen_arr[..., 1] + 0.114 * gen_arr[..., 2]
+    # Preserve soft cast shadows beneath the furniture even when subtle (< diff_threshold)
+    contact_shadow = shadow_zone & ((orig_lum - gen_lum) >= 7.0)
+    changed = ((delta >= diff_threshold) & allowed_zone) | contact_shadow
 
     # Smooth the diff mask to close small holes and remove isolated JPEG noise
     changed_img = Image.fromarray((changed.astype(np.uint8) * 255), mode="L")

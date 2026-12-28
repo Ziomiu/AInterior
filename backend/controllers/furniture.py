@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import binascii
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import hashlib
@@ -23,7 +24,11 @@ from utils.auth_helpers import get_current_user
 from utils import gpu_queue
 from utils.flux2 import (
     FLUX2_MODEL_ID,
+    blend_context_replacement,
     build_flux2_edit_workflow,
+    build_furniture_replace_prompt,
+    compute_context_crop,
+    describe_mask_location,
     fit_flux2_dimensions,
 )
 from utils.saving_images_helpers import image_to_string, save_image_record, string_to_image
@@ -37,6 +42,8 @@ _GPU_QUEUE_ACQUIRE_TIMEOUT_SECONDS = float(os.getenv("GPU_QUEUE_ACQUIRE_TIMEOUT_
 _GPU_SERVICE_TIMEOUT_SECONDS = _GPU_QUEUE_ACQUIRE_TIMEOUT_SECONDS + 120
 _ASSET_PATH = re.compile(r"/(?:results/(?:masks/)?|catalog-images/)[a-f0-9-]{32,36}(?:_stage1)?\.png\Z")
 _MAX_ASSET_BYTES = 64 * 1024 * 1024
+_THUMBNAIL_CACHE: OrderedDict[str, str] = OrderedDict()
+_THUMBNAIL_CACHE_MAX = 256
 _KNOWN_STAGES = frozenset({
     "queued", "waiting_for_gpu", "preparing", "loading", "segmenting", "classifying",
     "cleaning", "generating", "compositing", "saving", "done", "failed",
@@ -113,6 +120,32 @@ async def _asset(path: str) -> str:
         return base64.b64encode(content).decode("ascii")
     except httpx.HTTPError as exc:
         raise HTTPException(503, "Furniture image unavailable") from exc
+
+
+def _encode_thumbnail(raw_b64: str, max_side: int = 280) -> str:
+    raw = base64.b64decode(raw_b64)
+    with Image.open(BytesIO(raw)) as img:
+        img = ImageOps.exif_transpose(img).convert("RGB")
+        img.thumbnail((max_side, max_side), Image.LANCZOS)
+        buf = BytesIO()
+        img.save(buf, format="JPEG", quality=82, optimize=True)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+async def _thumbnail_asset(path: str) -> str:
+    cached = _THUMBNAIL_CACHE.get(path)
+    if cached is not None:
+        _THUMBNAIL_CACHE.move_to_end(path)
+        return cached
+    full_b64 = await _asset(path)
+    try:
+        thumb = await asyncio.to_thread(_encode_thumbnail, full_b64)
+    except Exception:
+        thumb = full_b64
+    _THUMBNAIL_CACHE[path] = thumb
+    if len(_THUMBNAIL_CACHE) > _THUMBNAIL_CACHE_MAX:
+        _THUMBNAIL_CACHE.popitem(last=False)
+    return thumb
 
 
 def _validate_image(data: str) -> tuple[int, int]:
@@ -254,7 +287,7 @@ async def _products(rows, current_user, limit=20):
             ) if field in record}
             visible.append({**{key: value for key, value in product.items() if key != "image_url"},
                             **metadata,
-                            "image": await _asset(product["image_url"])})
+                            "image": await _thumbnail_asset(product["image_url"])})
             if len(visible) >= limit:
                 break
     return visible
@@ -321,59 +354,103 @@ async def replace(req: FurnitureReplaceRequest, current_user: dict = Depends(get
 @furniture_router.post("/replace/flux2")
 async def replace_flux2(req: FurnitureFlux2ReplaceRequest, current_user: dict = Depends(get_current_user)):
     started = datetime.now(timezone.utc)
-    await _mask(req, current_user)
-    if req.product_id is not None and not await _product_access(req.product_id, current_user):
-        raise HTTPException(404, "Reference product not found")
+    mask_ref, _ = await _mask(req, current_user)
+    product_record = None
+    if req.product_id is not None:
+        product_record = await products_collection.find_one({"_id": str(UUID(str(req.product_id)))})
+        if not _can_access_product(product_record, current_user):
+            raise HTTPException(404, "Reference product not found")
 
+    mask_b64 = mask_ref["image_base64"] if "image_base64" in mask_ref else await _asset(mask_ref["image_url"])
     room_img = await asyncio.to_thread(string_to_image, req.image)
-    work_w, work_h = fit_flux2_dimensions(room_img.width, room_img.height, max_side=768)
+    mask_img = await asyncio.to_thread(string_to_image, mask_b64)
+
+    crop_box = await asyncio.to_thread(compute_context_crop, room_img.size, mask_img)
+    crop_img = room_img.crop(crop_box)
+    crop_mask = mask_img.resize(room_img.size, Image.NEAREST).crop(crop_box)
+    location = await asyncio.to_thread(describe_mask_location, crop_img.size, crop_mask)
+    work_w, work_h = fit_flux2_dimensions(crop_img.width, crop_img.height, max_side=768)
 
     os.makedirs("input_images", exist_ok=True)
     room_name = f"flux2_room_{uuid4().hex}.png"
-    await asyncio.to_thread(
-        room_img.resize((work_w, work_h), Image.LANCZOS).save,
-        os.path.join("input_images", room_name),
-    )
-
+    room_path = os.path.join("input_images", room_name)
     ref_name = None
-    if req.mode == "reference":
-        ref_b64 = req.reference_image
-        if not ref_b64:
-            raise HTTPException(400, "Reference product image is required")
-        await asyncio.to_thread(_validate_image, ref_b64)
-        ref_img = await asyncio.to_thread(string_to_image, ref_b64)
-        ref_img.thumbnail((512, 512), Image.LANCZOS)
-        canvas = Image.new("RGB", (512, 512), (255, 255, 255))
-        canvas.paste(ref_img, ((512 - ref_img.width) // 2, (512 - ref_img.height) // 2))
-        ref_name = f"flux2_ref_{uuid4().hex}.png"
-        await asyncio.to_thread(canvas.save, os.path.join("input_images", ref_name))
-        label = (req.reference_name or "furniture piece").strip()
-        extra = f" Additional instructions: {req.prompt.strip()}." if (req.prompt or "").strip() else ""
-        instruction = (
-            f"Replace the selected furniture in the first image with the exact {label} shown in the second image. "
-            "Match the room's camera perspective, scale, natural lighting, and shadows realistically. "
-            f"Keep the rest of the room identical.{extra}"
-        )
-    else:
-        instruction = (
-            f"Replace the selected furniture in this room with: {req.prompt.strip()}. "
-            "Match the room's camera perspective, scale, natural lighting, and shadows realistically. "
-            "Keep the rest of the room identical."
+    ref_path = None
+    try:
+        await asyncio.to_thread(
+            crop_img.resize((work_w, work_h), Image.LANCZOS).save,
+            room_path,
         )
 
-    workflow = build_flux2_edit_workflow(
-        room_image_name=room_name,
-        prompt=instruction,
-        width=work_w,
-        height=work_h,
-        seed=req.seed,
-        ref_image_name=ref_name,
+        if req.mode == "reference":
+            # Prefer full-resolution catalog image from furniture-replace over thumbnail
+            ref_b64 = None
+            if req.product_id is not None:
+                try:
+                    ref_b64 = await _asset(f"/catalog-images/{req.product_id}.png")
+                except HTTPException:
+                    ref_b64 = req.reference_image
+            else:
+                ref_b64 = req.reference_image
+            if not ref_b64:
+                raise HTTPException(400, "Reference product image is required")
+            await asyncio.to_thread(_validate_image, ref_b64)
+            ref_img = await asyncio.to_thread(string_to_image, ref_b64)
+            ref_img.thumbnail((512, 512), Image.LANCZOS)
+            canvas = Image.new("RGB", (512, 512), (255, 255, 255))
+            canvas.paste(ref_img, ((512 - ref_img.width) // 2, (512 - ref_img.height) // 2))
+            ref_name = f"flux2_ref_{uuid4().hex}.png"
+            ref_path = os.path.join("input_images", ref_name)
+            await asyncio.to_thread(canvas.save, ref_path)
+            product_meta = {
+                "name": (product_record or {}).get("name") or req.reference_name,
+                "color": (product_record or {}).get("color"),
+                "material": (product_record or {}).get("material"),
+            }
+            instruction = build_furniture_replace_prompt(
+                mode="reference",
+                location=location,
+                target_category=req.target_category,
+                user_prompt=req.prompt,
+                product_meta=product_meta,
+            )
+        else:
+            instruction = build_furniture_replace_prompt(
+                mode="prompt",
+                location=location,
+                target_category=req.target_category,
+                user_prompt=req.prompt,
+            )
+
+        workflow = build_flux2_edit_workflow(
+            room_image_name=room_name,
+            prompt=instruction,
+            width=work_w,
+            height=work_h,
+            seed=req.seed,
+            ref_image_name=ref_name,
+        )
+        from controllers.model import get_image as run_comfyui_workflow
+
+        generated_b64 = await run_comfyui_workflow(workflow, current_user["_id"], "furniture-flux2")
+    finally:
+        for temp_path in (room_path, ref_path):
+            if temp_path and os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+
+    generated_crop = await asyncio.to_thread(string_to_image, generated_b64)
+    final_img = await asyncio.to_thread(
+        blend_context_replacement,
+        room_img,
+        generated_crop,
+        crop_box,
+        mask_img,
+        req.mask_growth,
+        req.edge_blend,
     )
-    from controllers.model import get_image as run_comfyui_workflow
-
-    generated_b64 = await run_comfyui_workflow(workflow, current_user["_id"], "furniture-flux2")
-    generated_img = await asyncio.to_thread(string_to_image, generated_b64)
-    final_img = await asyncio.to_thread(generated_img.resize, room_img.size, Image.LANCZOS)
     final_b64 = await asyncio.to_thread(image_to_string, final_img)
     elapsed_seconds = round((datetime.now(timezone.utc) - started).total_seconds(), 1)
 

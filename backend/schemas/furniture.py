@@ -56,9 +56,10 @@ class FurnitureFlux2ReplaceRequest(FurnitureMaskRequest):
     product_id: UUID | None = None
     reference_image: str | None = Field(None, min_length=1, max_length=7_000_000)
     reference_name: str | None = Field(None, max_length=150)
+    target_category: str | None = Field(None, max_length=100)
     seed: int = Field(0, ge=0, le=2**32 - 1)
-    mask_growth: int = Field(6, ge=0, le=32)
-    edge_blend: int = Field(2, ge=0, le=8)
+    mask_growth: int = Field(10, ge=0, le=32)
+    edge_blend: int = Field(10, ge=0, le=24)
     save_to_gallery: bool = True
 
     @model_validator(mode="after")

@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import axios from "axios";
-import { LuCheck, LuDownload, LuEraser, LuImagePlus, LuMinus, LuMousePointer2, LuPaintbrush, LuPlus, LuRefreshCw, LuSave, LuSearch, LuSlidersHorizontal, LuSparkles, LuUndo2, LuX } from "react-icons/lu";
+import { LuArrowRight, LuCheck, LuDownload, LuEraser, LuImagePlus, LuMinus, LuMousePointer2, LuPaintbrush, LuPlus, LuRefreshCw, LuSave, LuSearch, LuSlidersHorizontal, LuSparkles, LuUndo2, LuX } from "react-icons/lu";
 import Button from "../../../components/ui/Button";
 import Input from "../../../components/ui/Input";
 import FurnitureMaskCanvas from "../../../components/FurnitureMaskCanvas";
+import BeforeAfterSlider from "../../../components/BeforeAfterSlider";
 import { toaster } from "../../../components/ui/toaster";
 import { useGemini } from "../../../context/GeminiContext";
 
 const base64 = source => source.split(",")[1];
+const imageSrc = data => (data?.startsWith("data:") ? data : `data:${data?.startsWith("/9j/") ? "image/jpeg" : "image/png"};base64,${data}`);
 const options = signal => ({ headers: { Authorization: `Bearer ${localStorage.getItem("token")}` }, signal });
 const stageLabels = {
   queued: "Queued", waiting_for_gpu: "Waiting for GPU", preparing: "Preparing image",
@@ -79,7 +81,8 @@ export default function FurnitureReplace() {
   const [negative, setNegative] = useState("blurry, distorted, duplicate furniture, floating furniture, bad perspective");
   const [steps, setSteps] = useState(30);
   const [guidance, setGuidance] = useState(7.5);
-  const [growth, setGrowth] = useState(6);
+  const [growth, setGrowth] = useState(10);
+  const [edgeBlend, setEdgeBlend] = useState(10);
   const [seed, setSeed] = useState(0);
   const [randomSeed, setRandomSeed] = useState(true);
   const [ipScale, setIpScale] = useState(0.85);
@@ -89,15 +92,16 @@ export default function FurnitureReplace() {
   const [productName, setProductName] = useState("");
   const [category, setCategory] = useState("armchair");
   const [result, setResult] = useState(null);
-  const [comparison, setComparison] = useState("result");
+  const [comparison, setComparison] = useState("split");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState("");
   const [available, setAvailable] = useState(null);
   const [saved, setSaved] = useState(false);
-  const [engine, setEngine] = useState("local");
+  const [engine, setEngine] = useState("flux2");
   const [geminiModel, setGeminiModel] = useState("gemini-3.1-flash-image-preview");
+  const [stylingNote, setStylingNote] = useState("");
   const controllerRef = useRef(null);
   const editorRef = useRef(null);
   const {
@@ -217,7 +221,7 @@ export default function FurnitureReplace() {
       const outcome = await generateWithGemini({
         model: geminiModel,
         mode: "furniture-replace",
-        prompt: prompt.trim(),
+        prompt: mode === "prompt" ? prompt.trim() : stylingNote.trim(),
         negative_prompt: negative,
         image_base64: base64(photo),
         mask_base64: base64(mask),
@@ -229,24 +233,25 @@ export default function FurnitureReplace() {
       const elapsedSeconds = ((Date.now() - startedAt) / 1000).toFixed(1);
       setResult({ image: outcome.image, elapsed_seconds: elapsedSeconds, seed: "cloud", provider: "gemini", model: outcome.model });
       setSaved(Boolean(outcome.image_id));
-      setComparison("result");
+      setComparison("split");
       return;
     }
     const nextSeed = randomSeed ? Math.floor(Math.random() * 4294967296) : Number(seed);
     setSeed(nextSeed); setResult(null); setSaved(false);
     if (engine === "flux2") {
       setStatus("Generating with FLUX.2 Klein 4B");
+      const targetCat = classification && !classification.uncertain ? classification.category : undefined;
       const response = await axios.post("/api/furniture/replace/flux2", {
         image: base64(photo), mask: base64(mask), mask_job_id: maskJob, mode,
-        prompt: mode === "prompt" ? prompt.trim() : undefined,
+        prompt: mode === "prompt" ? prompt.trim() : (stylingNote.trim() || undefined),
         product_id: mode === "reference" ? selected.product_id : undefined,
-        reference_image: mode === "reference" ? selected.image : undefined,
         reference_name: mode === "reference" ? selected.name : undefined,
-        seed: nextSeed, mask_growth: Number(growth), save_to_gallery: true,
+        target_category: targetCat,
+        seed: nextSeed, mask_growth: Number(growth), edge_blend: Number(edgeBlend), save_to_gallery: true,
       }, options(signal));
       setResult({ ...response.data, provider: "flux2" });
       setSaved(Boolean(response.data.image_id));
-      setComparison("result");
+      setComparison("split");
       return;
     }
     setStatus("queued");
@@ -258,8 +263,18 @@ export default function FurnitureReplace() {
       steps: Number(steps), guidance_scale: Number(guidance), ip_scale: Number(ipScale), mask_growth: Number(growth),
     }, options(signal));
     const outcome = await waitForFurnitureJob(response.data.job_id, signal, setStatus);
-    setResult({ ...outcome, jobId: response.data.job_id }); setComparison("result");
+    setResult({ ...outcome, jobId: response.data.job_id }); setComparison("split");
   });
+
+  const editResultFurther = () => {
+    if (!result?.image) return;
+    setPhoto(`data:image/png;base64,${result.image}`);
+    setPoints([]);
+    resetMask();
+    setCorrecting(false);
+    setTool("select");
+    toaster.create({ title: "Result loaded as room photo — click another item to replace", status: "success", duration: 3000 });
+  };
 
   const save = () => run(async signal => {
     await axios.post(`/api/furniture/jobs/${result.jobId}/save`, {}, options(signal));
@@ -312,10 +327,11 @@ export default function FurnitureReplace() {
           {(tool === "paint" || tool === "erase") && <input aria-label="Brush size" type="range" min="4" max="100" value={brushSize} onChange={event => setBrushSize(Number(event.target.value))} className="w-24 accent-accent" />}
         </div>}
         {result && <div role="tablist" aria-label="Image comparison" className="inline-flex border border-foreground/20 rounded-sm">
-          {["original", "result"].map(tab => <button role="tab" aria-selected={comparison === tab} key={tab} onClick={() => setComparison(tab)} className={`px-4 py-2 text-sm capitalize ${comparison === tab ? "bg-foreground text-background" : "hover:bg-foreground/5"}`}>{tab}</button>)}
+          {[["split", "Split slider"], ["result", "Result"], ["original", "Original"]].map(([tab, label]) => <button role="tab" aria-selected={comparison === tab} key={tab} onClick={() => setComparison(tab)} className={`px-4 py-2 text-sm ${comparison === tab ? "bg-foreground text-background" : "hover:bg-foreground/5"}`}>{label}</button>)}
         </div>}
         <div className="border border-foreground/10 bg-foreground/[0.025] min-h-[280px] overflow-hidden rounded-md">
-          {result && comparison === "result" ? <img src={`data:image/png;base64,${result.image}`} alt="Replacement result" className="w-full h-auto" />
+          {result && comparison === "split" ? <BeforeAfterSlider beforeSrc={photo} afterSrc={`data:image/png;base64,${result.image}`} />
+            : result && comparison === "result" ? <img src={`data:image/png;base64,${result.image}`} alt="Replacement result" className="w-full h-auto" />
             : photo ? <FurnitureMaskCanvas key={maskJob || "unsegmented"} ref={editorRef} image={photo} mask={mask} points={points} tool={tool} brushSize={brushSize} disabled={busy || !available}
               onPoint={selectPoint}
               onMaskChange={next => { setMask(next); setAccepted(false); setClassification(null); setCategoryFilter("all"); setResult(null); setSaved(false); }} />
@@ -340,12 +356,13 @@ export default function FurnitureReplace() {
           <span className="text-sm text-muted">
             {result.elapsed_seconds}s · {result.provider === "gemini" ? result.model : result.provider === "flux2" ? `${result.model} · seed ${result.seed}` : `seed ${result.seed}`}
           </span>
-          <div className="flex gap-3 flex-wrap">
+          <div className="flex gap-3 flex-wrap items-center">
             {result.provider === "gemini" || result.provider === "flux2" ? (
               <span className="inline-flex items-center gap-2 text-sm text-accent px-2 py-2"><LuCheck /> {saved ? "Saved to gallery" : "Generated"}</span>
             ) : (
               <Button icon={<LuSave />} onClick={save} disabled={busy || saved}>{saved ? "Saved" : "Save to gallery"}</Button>
             )}
+            <Button variant="outline" icon={<LuArrowRight />} onClick={editResultFurther} disabled={busy} className="normal-case tracking-normal">Edit result further</Button>
             <a href={`data:image/png;base64,${result.image}`} download="furniture-replacement.png" className="inline-flex items-center gap-2 border border-foreground/20 px-4 py-2 rounded-sm text-sm"><LuDownload /> Download</a>
           </div>
         </section>}
@@ -353,11 +370,16 @@ export default function FurnitureReplace() {
       <aside aria-label="Replacement panel" className="min-w-0 space-y-5 lg:border-l lg:border-foreground/10 lg:pl-6">
         <h2 className="font-serif text-xl font-semibold">Replacement</h2>
         <div role="tablist" aria-label="Replacement engine" className="grid grid-cols-3 border border-foreground/20 rounded-sm">
-          {[["local", "SD / BrushNet"], ["flux2", "FLUX.2 Klein"], ["gemini", "Gemini Cloud"]].map(([value, label]) => (
+          {[["flux2", "FLUX.2 Klein"], ["local", "SD / BrushNet"], ["gemini", "Gemini Cloud"]].map(([value, label]) => (
             <button role="tab" aria-selected={engine === value} disabled={busy} key={value} onClick={() => setEngine(value)}
               className={`px-2 py-1.5 text-xs uppercase tracking-wider ${engine === value ? "bg-accent text-accent-foreground" : "hover:bg-foreground/5"}`}>{label}</button>
           ))}
         </div>
+        {engine === "flux2" && (
+          <p className="text-xs text-muted border-l-2 border-accent/60 pl-2.5">
+            Recommended · Context-cropped FLUX.2 Klein 4B with 3D perspective matching and pixel-exact background preservation.
+          </p>
+        )}
         {engine === "gemini" && (
           <div className="space-y-2 rounded-md border border-foreground/10 p-3 text-sm">
             <label className="block text-xs text-muted">Gemini model</label>
@@ -391,14 +413,22 @@ export default function FurnitureReplace() {
           <div className="grid grid-cols-2 gap-3 max-h-[480px] overflow-y-auto p-1 -m-1">
             {visibleProducts.map(product => <button type="button" key={product.product_id} disabled={busy} onClick={() => setSelected(product)} aria-pressed={selected?.product_id === product.product_id}
               className={`text-left border rounded-md overflow-hidden transition-colors hover:border-accent focus-visible:outline-accent ${selected?.product_id === product.product_id ? "border-accent ring-1 ring-accent bg-accent/5" : "border-foreground/10"}`}>
-              <div className="relative aspect-square bg-white/50"><img src={`data:image/png;base64,${product.image}`} alt={product.name} className="w-full h-full object-contain p-2" />{selected?.product_id === product.product_id && <span className="absolute top-2 right-2 w-6 h-6 flex items-center justify-center rounded-full bg-accent text-white"><LuCheck /></span>}</div>
+              <div className="relative aspect-square bg-white/50"><img src={imageSrc(product.image)} alt={product.name} loading="lazy" className="w-full h-full object-contain p-2" />{selected?.product_id === product.product_id && <span className="absolute top-2 right-2 w-6 h-6 flex items-center justify-center rounded-full bg-accent text-white"><LuCheck /></span>}</div>
               <span className="block px-3 pt-2 pb-1 text-sm font-medium break-words">{product.name}</span>
               {Number.isFinite(product.price) && <span className="block px-3 pb-1 text-sm tabular-nums">{new Intl.NumberFormat("en-IE", { style: "currency", currency: product.currency || "EUR" }).format(product.price)}</span>}
-              <span className="block px-3 pb-3 text-xs text-muted capitalize break-words">{product.category || "Furniture"}</span>
+              <span className="block px-3 pb-3 text-xs text-muted capitalize break-words">
+                {[product.category || "Furniture", product.color].filter(Boolean).join(" · ")}
+              </span>
             </button>)}
           </div>
           {!visibleProducts.length && <div className="py-6 text-center space-y-3"><p className="text-sm text-muted">{products.length ? "No matching products" : "No catalog products"}</p>{categoryFilter !== "all" && <button type="button" className="text-sm underline underline-offset-4" onClick={() => setCategoryFilter("all")}>All categories</button>}</div>}
           {selected && <div className="flex items-center gap-3 border-t border-foreground/10 pt-3 text-sm"><LuCheck className="text-accent shrink-0" /><span className="min-w-0 break-words flex-1">{selected.name}</span>{iconButton("Clear product", <LuX />, () => setSelected(null))}</div>}
+          {selected && (engine === "flux2" || engine === "gemini") && (
+            <label className="block text-xs text-muted space-y-1">
+              <span>Optional styling note</span>
+              <Input aria-label="Optional styling note" placeholder="e.g. angle slightly toward the window" value={stylingNote} onChange={event => setStylingNote(event.target.value)} disabled={busy} />
+            </label>
+          )}
           {selected?.source_url?.startsWith("https://www.ikea.com/") && <a href={selected.source_url} target="_blank" rel="noopener noreferrer" className="block text-sm underline underline-offset-4">IKEA product details</a>}
         </>}
         <Button className="w-full !tracking-normal !text-sm !normal-case" variant="accent" icon={<LuSparkles />} onClick={generate} disabled={busy || !canGenerate}>
@@ -414,20 +444,23 @@ export default function FurnitureReplace() {
             <Input aria-label="Category" placeholder="Category" value={category} onChange={event => setCategory(event.target.value)} disabled={busy} />
             <Button variant="outline" onClick={ingest} disabled={busy || !available || !productPhoto || !productName.trim() || !category.trim()}>Add reference</Button>
           </div></details>}
-        <details className="border-b border-foreground/15 pb-3"><summary className="text-sm cursor-pointer">Advanced settings</summary>
+        {engine !== "gemini" && <details className="border-b border-foreground/15 pb-3"><summary className="text-sm cursor-pointer">Advanced settings</summary>
           <div className="space-y-4 pt-4">
-            {mode === "prompt" && <fieldset disabled={busy} className="space-y-2"><legend className="text-sm mb-2">Generation profile</legend><div className="flex border border-foreground/20 rounded-sm">
+            {engine === "local" && mode === "prompt" && <fieldset disabled={busy} className="space-y-2"><legend className="text-sm mb-2">Generation profile</legend><div className="flex border border-foreground/20 rounded-sm">
               {["balanced", "quality"].map(profile => <button type="button" key={profile} aria-pressed={quality === profile} onClick={() => setQuality(profile)} className={`flex-1 p-2 text-sm capitalize ${quality === profile ? "bg-accent text-accent-foreground" : "hover:bg-foreground/5"}`}>{profile}</button>)}
             </div></fieldset>}
-            <label className="block text-sm">Steps: {steps}<input aria-label="Steps" type="range" min="12" max="50" value={steps} disabled={busy} onChange={event => setSteps(event.target.value)} className="block w-full mt-2 accent-accent" /></label>
-            <label className="block text-sm">Guidance: {guidance}<input aria-label="Guidance" type="range" min="1" max="15" step="0.5" value={guidance} disabled={busy} onChange={event => setGuidance(event.target.value)} className="block w-full mt-2 accent-accent" /></label>
+            {engine === "local" && <>
+              <label className="block text-sm">Steps: {steps}<input aria-label="Steps" type="range" min="12" max="50" value={steps} disabled={busy} onChange={event => setSteps(event.target.value)} className="block w-full mt-2 accent-accent" /></label>
+              <label className="block text-sm">Guidance: {guidance}<input aria-label="Guidance" type="range" min="1" max="15" step="0.5" value={guidance} disabled={busy} onChange={event => setGuidance(event.target.value)} className="block w-full mt-2 accent-accent" /></label>
+            </>}
             <label className="block text-sm">Mask expansion: {growth}<input aria-label="Mask expansion" type="range" min="0" max="24" value={growth} disabled={busy} onChange={event => { setGrowth(event.target.value); }} className="block w-full mt-2 accent-accent" /></label>
-            {mode === "reference" && <label className="block text-sm">Reference strength: {ipScale}<input aria-label="Reference strength" type="range" min="0" max="1.5" step="0.05" value={ipScale} disabled={busy} onChange={event => setIpScale(event.target.value)} className="block w-full mt-2 accent-accent" /></label>}
+            {engine === "flux2" && <label className="block text-sm">Edge blend: {edgeBlend}px<input aria-label="Edge blend" type="range" min="0" max="24" value={edgeBlend} disabled={busy} onChange={event => setEdgeBlend(event.target.value)} className="block w-full mt-2 accent-accent" /></label>}
+            {engine === "local" && mode === "reference" && <label className="block text-sm">Reference strength: {ipScale}<input aria-label="Reference strength" type="range" min="0" max="1.5" step="0.05" value={ipScale} disabled={busy} onChange={event => setIpScale(event.target.value)} className="block w-full mt-2 accent-accent" /></label>}
             <label className="flex items-center justify-between text-sm" htmlFor="random-seed">Random seed<input id="random-seed" type="checkbox" checked={randomSeed} disabled={busy} onChange={event => setRandomSeed(event.target.checked)} className="w-4 h-4 accent-accent" /></label>
             <label className="block text-sm space-y-2"><span>Seed</span><Input type="number" aria-label="Seed" min="0" max="4294967295" value={seed} disabled={busy || randomSeed} onChange={event => setSeed(event.target.value)} /></label>
-            <label className="block text-sm space-y-2"><span>Negative prompt</span><Input aria-label="Negative prompt" value={negative} disabled={busy} onChange={event => setNegative(event.target.value)} /></label>
+            {engine === "local" && <label className="block text-sm space-y-2"><span>Negative prompt</span><Input aria-label="Negative prompt" value={negative} disabled={busy} onChange={event => setNegative(event.target.value)} /></label>}
           </div>
-        </details>
+        </details>}
       </aside>
     </div>
   </div>;

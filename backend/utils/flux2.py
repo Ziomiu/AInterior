@@ -1,5 +1,5 @@
-from PIL import Image, ImageFilter
 import numpy as np
+from PIL import Image, ImageFilter
 
 FLUX2_MODEL_ID = "flux2-klein-4b"
 FLUX2_UNET = "flux-2-klein-4b.safetensors"
@@ -19,6 +19,102 @@ def fit_flux2_dimensions(width: int, height: int, max_side: int = 768) -> tuple[
     return (
         round_to_16(int(width * scale), minimum=64, maximum=max_side),
         round_to_16(int(height * scale), minimum=64, maximum=max_side),
+    )
+
+
+def mask_bbox(mask: Image.Image) -> tuple[int, int, int, int] | None:
+    arr = np.array(mask.convert("L"))
+    ys, xs = np.nonzero(arr > 127)
+    if len(xs) == 0:
+        return None
+    return int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+
+
+def compute_context_crop(
+    image_size: tuple[int, int],
+    mask: Image.Image,
+    expand: float = 2.2,
+    full_frame_threshold: float = 0.65,
+) -> tuple[int, int, int, int]:
+    """
+    Compute a generous context crop around the masked object so FLUX.2 focuses
+    its resolution on the target area while keeping enough room context for
+    perspective, lighting, and cast shadows. Falls back to full frame when the
+    mask already covers most of the image.
+    """
+    w, h = image_size
+    box = mask_bbox(mask.resize((w, h), Image.NEAREST))
+    if box is None:
+        return 0, 0, w, h
+
+    x1, y1, x2, y2 = box
+    bw, bh = x2 - x1, y2 - y1
+    if (bw * bh) / max(1, w * h) >= full_frame_threshold:
+        return 0, 0, w, h
+
+    cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+    crop_w = min(w, max(int(bw * expand), int(w * 0.5)))
+    crop_h = min(h, max(int(bh * expand), int(h * 0.5)))
+
+    left = int(round(cx - crop_w / 2.0))
+    top = int(round(cy - crop_h / 2.0))
+    left = max(0, min(w - crop_w, left))
+    top = max(0, min(h - crop_h, top))
+    return left, top, left + crop_w, top + crop_h
+
+
+def describe_mask_location(crop_size: tuple[int, int], mask_in_crop: Image.Image) -> str:
+    """Return a natural-language spatial anchor (e.g. 'left-center foreground') for the masked object."""
+    cw, ch = crop_size
+    box = mask_bbox(mask_in_crop.resize((cw, ch), Image.NEAREST))
+    if box is None:
+        return "in the center of the room"
+    x1, y1, x2, y2 = box
+    cx = ((x1 + x2) / 2.0) / max(1, cw)
+    cy = ((y1 + y2) / 2.0) / max(1, ch)
+
+    horiz = "left" if cx < 0.38 else ("right" if cx > 0.62 else "center")
+    vert = "background" if cy < 0.38 else ("foreground" if cy > 0.62 else "midground")
+    return f"in the {horiz} {vert}"
+
+
+def build_furniture_replace_prompt(
+    mode: str,
+    location: str,
+    target_category: str | None = None,
+    user_prompt: str | None = None,
+    product_meta: dict | None = None,
+) -> str:
+    """Build a crisp, unambiguous editing instruction for FLUX.2 Klein 4B."""
+    cat = (target_category or "").strip().lower()
+    target_noun = f"the {cat}" if cat and cat not in ("unknown", "other object") else "the furniture item"
+    extra = (user_prompt or "").strip()
+
+    if mode == "reference":
+        meta = product_meta or {}
+        name = (meta.get("name") or "furniture piece").strip()
+        details = [
+            str(meta[k]).strip()
+            for k in ("color", "material")
+            if meta.get(k) and str(meta[k]).strip()
+        ]
+        detail_clause = f" ({', '.join(details)})" if details else ""
+        base = (
+            f"Replace ONLY {target_noun} located {location} of the first image with the exact "
+            f"{name}{detail_clause} shown in the second image. "
+            "Match the room's camera angle, 3D perspective, realistic scale, floor contact, "
+            "natural lighting, and soft shadows. "
+            "Do NOT move, remove, or alter any other furniture, walls, artwork, lamps, or decor."
+        )
+        if extra:
+            base += f" Additional styling note: {extra}."
+        return base
+
+    return (
+        f"Replace ONLY {target_noun} located {location} of this room with: {extra}. "
+        "Match the room's camera angle, 3D perspective, realistic scale, floor contact, "
+        "natural lighting, and soft shadows. "
+        "Do NOT move, remove, or alter any other furniture, walls, artwork, lamps, or decor."
     )
 
 
@@ -111,6 +207,103 @@ def build_flux2_edit_workflow(
     return workflow
 
 
+def blend_context_replacement(
+    original: Image.Image,
+    generated_crop: Image.Image,
+    crop_box: tuple[int, int, int, int],
+    mask: Image.Image,
+    mask_growth: int = 10,
+    feather: int = 10,
+    diff_threshold: float = 18.0,
+) -> Image.Image:
+    """
+    Blend a generated context crop back into the full-resolution original room.
+
+    Uses a diff-aware union mask inside a generous allowed zone around the
+    selected furniture:
+    - Always replaces the dilated SAM mask (removes old furniture cleanly).
+    - Preserves taller/wider replacement silhouettes and realistic cast shadows
+      detected via pixel difference inside the allowed zone.
+    - Keeps every untouched room pixel byte-for-byte identical at original
+      resolution (zero background drift).
+    """
+    orig_rgb = original.convert("RGB")
+    x1, y1, x2, y2 = crop_box
+    cw, ch = x2 - x1, y2 - y1
+
+    orig_crop = orig_rgb.crop(crop_box)
+    gen_resized = generated_crop.convert("RGB").resize((cw, ch), Image.LANCZOS)
+    mask_crop = mask.convert("L").resize(orig_rgb.size, Image.NEAREST).crop(crop_box)
+
+    if mask_growth > 0:
+        kernel = max(3, int(mask_growth) * 2 + 1)
+        dilated_mask = mask_crop.filter(ImageFilter.MaxFilter(size=kernel))
+    else:
+        dilated_mask = mask_crop
+
+    base_region = np.array(dilated_mask) > 127
+
+    # Allowed expansion zone: generous padding around the SAM mask inside the crop
+    # so taller backs, wider arms, and floor shadows are preserved without letting
+    # unrelated distant objects drift.
+    mbox = mask_bbox(mask_crop)
+    allowed_zone = np.zeros((ch, cw), dtype=bool)
+    if mbox is not None:
+        mx1, my1, mx2, my2 = mbox
+        pad_x = max(24, int((mx2 - mx1) * 0.35))
+        pad_y_top = max(32, int((my2 - my1) * 0.45))
+        pad_y_bottom = max(24, int((my2 - my1) * 0.25))
+        ax1 = max(0, mx1 - pad_x)
+        ay1 = max(0, my1 - pad_y_top)
+        ax2 = min(cw, mx2 + pad_x)
+        ay2 = min(ch, my2 + pad_y_bottom)
+        allowed_zone[ay1:ay2, ax1:ax2] = True
+    else:
+        allowed_zone[:, :] = True
+
+    # Detect actual generated object/shadow pixels inside the allowed zone
+    orig_arr = np.array(orig_crop, dtype=np.float32)
+    gen_arr = np.array(gen_resized, dtype=np.float32)
+    delta = np.mean(np.abs(gen_arr - orig_arr), axis=2)
+    changed = (delta >= diff_threshold) & allowed_zone
+
+    # Smooth the diff mask to close small holes and remove isolated JPEG noise
+    changed_img = Image.fromarray((changed.astype(np.uint8) * 255), mode="L")
+    changed_img = changed_img.filter(ImageFilter.MinFilter(size=3))
+    changed_img = changed_img.filter(ImageFilter.MaxFilter(size=11))
+    union_mask = base_region | (np.array(changed_img) > 127)
+
+    # Soft feathering for seamless transitions into floor/wall lighting
+    union_img = Image.fromarray((union_mask.astype(np.uint8) * 255), mode="L")
+    if feather > 0:
+        alpha = np.array(union_img.filter(ImageFilter.GaussianBlur(feather)), dtype=np.float32) / 255.0
+        # Keep the interior of the SAM mask at full 1.0 opacity
+        alpha = np.maximum(alpha, (np.array(mask_crop) > 127).astype(np.float32))
+    else:
+        alpha = union_mask.astype(np.float32)
+
+    # Fade alpha cleanly to 0 at crop borders that don't touch the original image edge
+    border = min(16, cw // 8, ch // 8)
+    if border > 1:
+        ramp = np.linspace(0.0, 1.0, border, dtype=np.float32)
+        if x1 > 0:
+            alpha[:, :border] *= ramp[None, :]
+        if x2 < orig_rgb.width:
+            alpha[:, -border:] *= ramp[::-1][None, :]
+        if y1 > 0:
+            alpha[:border, :] *= ramp[:, None]
+        if y2 < orig_rgb.height:
+            alpha[-border:, :] *= ramp[::-1, None]
+
+    alpha_3 = alpha[..., None]
+    blended_crop = np.rint(alpha_3 * gen_arr + (1.0 - alpha_3) * orig_arr)
+    blended_img = Image.fromarray(np.clip(blended_crop, 0, 255).astype(np.uint8), "RGB")
+
+    result = orig_rgb.copy()
+    result.paste(blended_img, (x1, y1))
+    return result
+
+
 def composite_masked_replacement(
     original: Image.Image,
     generated: Image.Image,
@@ -118,7 +311,7 @@ def composite_masked_replacement(
     mask_growth: int = 6,
     edge_blend: int = 2,
 ) -> Image.Image:
-    """Composite generated pixels strictly inside the dilated mask onto the original image."""
+    """Strict mask-only composite onto the original image."""
     orig_rgb = original.convert("RGB")
     gen_resized = generated.convert("RGB").resize(orig_rgb.size, Image.LANCZOS)
     mask_l = mask.convert("L").resize(orig_rgb.size, Image.NEAREST)

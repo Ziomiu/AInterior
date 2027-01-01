@@ -104,8 +104,8 @@ def build_furniture_replace_prompt(
         detail_clause = f" ({', '.join(details)})" if details else ""
         if erased_plate:
             lead = (
-                f"Place the exact {name}{detail_clause} shown in the second image into the open cleared "
-                f"floor area located {location} of the first image."
+                f"Place the exact {name}{detail_clause} shown in the second image into the cleared "
+                f"space located {location} of the first image, sized naturally to match the surrounding furniture."
             )
         else:
             lead = (

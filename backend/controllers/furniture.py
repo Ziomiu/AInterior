@@ -454,7 +454,7 @@ async def _run_flux2_job(
                 json={
                     "image": {"image_base64": req.image},
                     "mask": mask_ref,
-                    "mask_growth": max(int(req.mask_growth), 14),
+                    "mask_growth": max(int(req.mask_growth), 10),
                     "shadow_expansion": True,
                 },
             )

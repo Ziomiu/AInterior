@@ -68,19 +68,19 @@ def expand_shadow_mask(
     bw, bh = x2 - x1, y2 - y1
 
     out = arr.copy()
-    # Expand bottom shadow zone downward and slightly outward along the floor plane
-    foot_y1 = max(0, y1 + int(bh * 0.58))
-    foot_y2 = min(h, y2 + max(10, int(bh * 0.16)))
-    foot_x1 = max(0, x1 - max(8, int(bw * 0.12)))
-    foot_x2 = min(w, x2 + max(8, int(bw * 0.12)))
+    # Expand bottom shadow zone gently downward along the floor plane without clipping foreground tables
+    foot_y1 = max(0, y1 + int(bh * 0.68))
+    foot_y2 = min(h, y2 + max(6, int(bh * 0.08)))
+    foot_x1 = max(0, x1 - max(6, int(bw * 0.08)))
+    foot_x2 = min(w, x2 + max(6, int(bw * 0.08)))
 
-    # Project lower silhouette downward into the floor contact zone
+    # Project lower silhouette gently into the floor contact zone
     lower_cols = np.any(arr[foot_y1:y2, :], axis=0)
     col_indices = np.nonzero(lower_cols)[0]
     if len(col_indices) > 0:
-        cx1 = max(foot_x1, int(col_indices.min()) - max(8, int(bw * 0.10)))
-        cx2 = min(foot_x2, int(col_indices.max()) + max(8, int(bw * 0.10)))
-        out[min(h - 1, y2 - max(4, int(bh * 0.12))):foot_y2, cx1:cx2] = True
+        cx1 = max(foot_x1, int(col_indices.min()) - max(6, int(bw * 0.07)))
+        cx2 = min(foot_x2, int(col_indices.max()) + max(6, int(bw * 0.07)))
+        out[min(h - 1, y2 - max(4, int(bh * 0.08))):foot_y2, cx1:cx2] = True
 
     return Image.fromarray((out.astype(np.uint8) * 255), mode="L")
 

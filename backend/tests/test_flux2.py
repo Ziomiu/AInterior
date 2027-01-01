@@ -83,7 +83,7 @@ class Flux2UtilsTests(unittest.TestCase):
             scale_guidance="Render at ~78 cm wide and ~88 cm tall.",
             erased_plate=True,
         )
-        self.assertIn("into the open cleared floor area", prompt)
+        self.assertIn("into the cleared space", prompt)
         self.assertIn("Render at ~78 cm wide and ~88 cm tall.", prompt)
 
     def test_blend_context_preserves_background_and_taller_silhouette(self):

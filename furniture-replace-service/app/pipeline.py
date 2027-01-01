@@ -97,7 +97,8 @@ def run_lama_erase(
     with model_manager.use("lama") as lama:
         report_stage("cleaning")
         cleaned = lama(image, erase_mask)
-    return _composite(image, cleaned, erase_mask, edge_blend=4)
+    report_stage("compositing")
+    return _composite(image, cleaned, erase_mask, 4)
 
 
 def run_prompt_replace(
@@ -123,7 +124,7 @@ def run_prompt_replace(
         report_stage("loading")
         with model_manager.use("lama") as lama:
             report_stage("cleaning")
-            cleaned_full = _composite(image, lama(image, erase_mask), erase_mask, edge_blend=4)
+            cleaned_full = lama(image, erase_mask)
 
     w, h = image.size
     ww, wh = _work_size(w, h)
@@ -145,7 +146,7 @@ def run_prompt_replace(
         )
 
     report_stage("compositing")
-    final = _composite(cleaned_full if cleaned_full is not None else image, result, mask_d, edge_blend)
+    final = _composite(image, result, mask_d, edge_blend)
     return final, cleaned_full
 
 
@@ -171,7 +172,7 @@ def run_reference_replace(
         report_stage("loading")
         with model_manager.use("lama") as lama:
             report_stage("cleaning")
-            base_image = _composite(image, lama(image, erase_mask), erase_mask, edge_blend=4)
+            base_image = lama(image, erase_mask)
 
     w, h = base_image.size
     ww, wh = _work_size(w, h)
@@ -199,4 +200,4 @@ def run_reference_replace(
         ).images[0]
 
     report_stage("compositing")
-    return _composite(base_image, result, mask_d, edge_blend)
+    return _composite(image, result, mask_d, edge_blend)

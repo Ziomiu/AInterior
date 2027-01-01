@@ -27,17 +27,19 @@ logger = logging.getLogger(__name__)
 _HANDOVER_TIMEOUT_SECONDS = 15.0
 
 
-async def free_comfyui_vram() -> bool:
+async def free_comfyui_vram(free_ram: bool = False) -> bool:
     """
     Ask ComfyUI to offload all models from GPU VRAM back to CPU RAM.
-    Keep `free_memory: False` so ComfyUI preserves its CPU node cache and avoids
-    160-second cold disk reloads on the next FLUX.2 run while still releasing
-    ~7.5 GB of GPU VRAM for furniture-replace.
+    - `free_ram=False` keeps ComfyUI's CPU node cache alive for lightweight
+      furniture ops (detect/segment/erase/match), avoiding 160s disk reloads.
+    - `free_ram=True` also clears ComfyUI's CPU cache before heavy diffusion
+      in furniture-replace (SD 1.5 / IP-Adapter / SDXL) so combined RAM stays
+      well inside the 31 GB host budget without swap thrashing.
     """
     url = os.getenv("COMFYUI_URL", "http://comfyui:8188").rstrip("/")
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(_HANDOVER_TIMEOUT_SECONDS, connect=3.0)) as client:
-            resp = await client.post(f"{url}/free", json={"unload_models": True, "free_memory": False})
+            resp = await client.post(f"{url}/free", json={"unload_models": True, "free_memory": bool(free_ram)})
             resp.raise_for_status()
             return True
     except httpx.HTTPError as exc:
@@ -46,7 +48,7 @@ async def free_comfyui_vram() -> bool:
 
 
 async def offload_furniture_vram() -> bool:
-    """Ask furniture-replace-service to offload all GPU-resident models to CPU."""
+    """Ask furniture-replace-service to offload GPU models and release heavy CPU caches."""
     url = os.getenv("FURNITURE_SERVICE_URL", "http://furniture-replace:8000").rstrip("/")
     key = os.getenv("FURNITURE_SERVICE_KEY", "")
     headers = {"X-Service-Key": key} if key else {}
@@ -61,8 +63,9 @@ async def offload_furniture_vram() -> bool:
 
 
 async def prepare_gpu_for(operation: str) -> None:
-    """Release the peer container's cached VRAM before running `operation`."""
+    """Release the peer container's cached VRAM (and heavy RAM when needed) before running `operation`."""
     if operation.startswith("furniture:"):
-        await free_comfyui_vram()
+        heavy_ram_op = operation == "furniture:replace"
+        await free_comfyui_vram(free_ram=heavy_ram_op)
     elif operation.startswith("comfyui:"):
         await offload_furniture_vram()

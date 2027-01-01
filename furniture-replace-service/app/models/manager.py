@@ -167,9 +167,9 @@ class ModelManager:
 
     def offload_all(self) -> dict:
         """
-        Move every resident model (heavy and light) from GPU to CPU and release
-        cached CUDA memory so another container (e.g. ComfyUI running FLUX.2)
-        can use the full GPU VRAM without CUDA OOM.
+        Move every resident model from GPU to CPU and release large heavy
+        diffusion checkpoints from host RAM so another container (e.g. ComfyUI
+        running FLUX.2) has clean VRAM and host RAM without OOM or swap stalls.
         """
         offloaded: list[str] = []
         with self._inference_lock:
@@ -184,6 +184,13 @@ class ModelManager:
                             m.instance = m.to_device_fn(m.instance, "cpu")
                             m.device = "cpu"
                             offloaded.append(m.name)
+                        # Release multi-GB diffusion pipelines from host RAM before ComfyUI runs FLUX.2
+                        if m.name in ("brushnet", "ip_adapter", "prompt_quality") and m.instance is not None:
+                            logger.info(f"[{m.name}] releasing host RAM cache for cross-service handover")
+                            m.instance = None
+                            m.device = "not_loaded"
+                            if m.name not in offloaded:
+                                offloaded.append(m.name)
             gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()

@@ -74,6 +74,18 @@ class Flux2UtilsTests(unittest.TestCase):
         self.assertIn("STRANDMON Wing chair (beige/brown, fabric)", prompt)
         self.assertIn("angle slightly right", prompt)
 
+    def test_furniture_prompt_supports_erased_plate_and_scale_guidance(self):
+        prompt = build_furniture_replace_prompt(
+            mode="reference",
+            location="in the center midground",
+            target_category="chair",
+            product_meta={"name": "EKENÄSET Armchair"},
+            scale_guidance="Render at ~78 cm wide and ~88 cm tall.",
+            erased_plate=True,
+        )
+        self.assertIn("into the open cleared floor area", prompt)
+        self.assertIn("Render at ~78 cm wide and ~88 cm tall.", prompt)
+
     def test_blend_context_preserves_background_and_taller_silhouette(self):
         orig = Image.new("RGB", (200, 200), (20, 30, 40))
         mask = Image.new("L", (200, 200), 0)

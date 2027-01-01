@@ -72,6 +72,31 @@ class Segmenter:
         mask = (masks[best] > 0).astype(np.uint8)
         return mask, float(scores[best])
 
+    @torch.inference_mode()
+    def segment_boxes(
+        self,
+        image: Image.Image,
+        boxes: list[tuple[int, int, int, int]],
+    ) -> list[tuple[np.ndarray, float]]:
+        """
+        Encode the image ONCE with SAM 2.1 and decode pixel-accurate masks for
+        multiple bounding boxes returned by the furniture detector.
+        """
+        if not boxes:
+            return []
+        self.predictor.set_image(np.array(image))
+        results: list[tuple[np.ndarray, float]] = []
+        for box in boxes:
+            box_arr = np.array(box, dtype=np.float32)
+            masks, scores, _ = self.predictor.predict(
+                box=box_arr[None, :],
+                multimask_output=True,
+            )
+            best = int(np.argmax(scores))
+            mask = (masks[best] > 0).astype(np.uint8)
+            results.append((mask, float(scores[best])))
+        return results
+
 
 def _load_segmenter() -> Segmenter:
     """Build SAM 2.1 on CPU. Weights download from the Hub on first run."""

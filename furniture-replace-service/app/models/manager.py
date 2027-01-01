@@ -31,11 +31,12 @@ from app.config import settings
 
 logger = logging.getLogger("model_manager")
 
-# Models cheap enough to stay on GPU permanently once loaded.
-LIGHT_MODELS = {"clip"}
+# Models cheap enough to stay in host RAM / GPU without evicting heavy models.
+# (All of them are still moved GPU -> CPU on cross-service offload_all().)
+LIGHT_MODELS = {"clip", "depth"}
 
 # Models that share GPU budget — only one of these is resident on GPU at a time.
-HEAVY_MODELS = {"segmenter", "lama", "brushnet", "ip_adapter", "prompt_quality"}
+HEAVY_MODELS = {"segmenter", "detector", "lama", "brushnet", "ip_adapter", "prompt_quality"}
 
 
 @dataclass
@@ -163,6 +164,32 @@ class ModelManager:
             "vram_allocated_mb": round(torch.cuda.memory_allocated() / 1e6, 1),
             "vram_reserved_mb": round(torch.cuda.memory_reserved() / 1e6, 1),
         }
+
+    def offload_all(self) -> dict:
+        """
+        Move every resident model (heavy and light) from GPU to CPU and release
+        cached CUDA memory so another container (e.g. ComfyUI running FLUX.2)
+        can use the full GPU VRAM without CUDA OOM.
+        """
+        offloaded: list[str] = []
+        with self._inference_lock:
+            with self._gpu_lock:
+                if self._current_heavy_on_gpu is not None:
+                    offloaded.append(self._current_heavy_on_gpu)
+                    self._evict_current_heavy()
+                for m in self._registry.values():
+                    with m.lock:
+                        if m.device == "gpu" and m.instance is not None:
+                            logger.info(f"[{m.name}] offloading GPU -> CPU for cross-service handover")
+                            m.instance = m.to_device_fn(m.instance, "cpu")
+                            m.device = "cpu"
+                            offloaded.append(m.name)
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+                if hasattr(torch.cuda, "ipc_collect"):
+                    torch.cuda.ipc_collect()
+        return {"offloaded": offloaded, "vram": self.vram_stats()}
 
     def idle_reaper_tick(self) -> None:
         """

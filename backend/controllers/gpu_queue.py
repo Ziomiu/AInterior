@@ -6,6 +6,7 @@ import os
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from utils.gpu_handover import prepare_gpu_for
 from utils.gpu_queue import (
     QueueTicketError, acquire, cancel, heartbeat, heartbeat_waiting,
     mark_stalled, queue_snapshot, recover_stale_active, release, status,
@@ -61,13 +62,14 @@ async def recover_stalled_ticket(ticket_id: str, body: RecoveryRequest):
 
 @router.post("/internal/gpu-queue/{ticket_id}/acquire", dependencies=[Depends(require_service_key)])
 async def acquire_ticket(ticket_id: str, body: LeaseRequest):
-    await _furniture_ticket(ticket_id)
+    ticket = await _furniture_ticket(ticket_id)
     try:
         await acquire(ticket_id, body.claim_id)
     except TimeoutError as exc:
         raise HTTPException(504, "Timed out waiting for the shared GPU") from exc
     except QueueTicketError as exc:
         raise HTTPException(409, str(exc)) from exc
+    await prepare_gpu_for(str(ticket.get("operation", "furniture:job")))
     return {"status": "acquired"}
 
 

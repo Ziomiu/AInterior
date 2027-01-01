@@ -8,7 +8,10 @@ export function imageCoordinates(event, canvas) {
   };
 }
 
-const FurnitureMaskCanvas = forwardRef(function FurnitureMaskCanvas({ image, mask, points, tool, brushSize, disabled, onPoint, onMaskChange }, ref) {
+const FurnitureMaskCanvas = forwardRef(function FurnitureMaskCanvas(
+  { image, mask, points, detectedObjects = [], selectedObjectId = null, tool, brushSize, disabled, onPoint, onSelectDetected, onMaskChange },
+  ref,
+) {
   const canvasRef = useRef(null);
   const photoRef = useRef(null);
   const maskRef = useRef(null);
@@ -41,14 +44,13 @@ const FurnitureMaskCanvas = forwardRef(function FurnitureMaskCanvas({ image, mas
       // Spotlight / Focus Mask style:
       // - Outside the mask: subtle dark cinema dim so the selected furniture pops on ANY room color
       // - Inside the mask: 100% crisp, true-color furniture pixels (no color tint covering the object)
-      // - Silhouette contour: luminous white rim + soft outer shadow for universal contrast
+      // - Silhouette contour: luminous white rim for universal contrast
       const rim = Math.max(2, Math.round(w / 380));
       for (let y = 0; y < h; y += 1) {
         for (let x = 0; x < w; x += 1) {
           const idx = y * w + x;
           const out = idx * 4;
           if (!selected[idx]) {
-            // Subtle dim over unselected background
             src[out] = 15;
             src[out + 1] = 14;
             src[out + 2] = 13;
@@ -67,19 +69,45 @@ const FurnitureMaskCanvas = forwardRef(function FurnitureMaskCanvas({ image, mas
             }
           }
           if (isEdge) {
-            // Luminous crisp white outline around the selected object
             src[out] = 255;
             src[out + 1] = 255;
             src[out + 2] = 255;
             src[out + 3] = 240;
           } else {
-            // Completely transparent inside — true furniture colors stay 100% visible
             src[out + 3] = 0;
           }
         }
       }
       overlay.putImageData(pixels, 0, 0);
       context.drawImage(tinted, 0, 0);
+    } else if (detectedObjects.length > 0) {
+      // Draw subtle interactive bounding boxes + labels for all auto-detected items
+      const strokeW = Math.max(2, Math.round(canvas.width / 420));
+      const fontSize = Math.max(12, Math.round(canvas.width / 60));
+      context.font = `600 ${fontSize}px system-ui, sans-serif`;
+      detectedObjects.forEach((obj, idx) => {
+        if (!Array.isArray(obj.bbox) || obj.bbox.length !== 4) return;
+        const [x1, y1, x2, y2] = obj.bbox;
+        const isCurrent = obj.object_id === selectedObjectId;
+        context.save();
+        context.strokeStyle = isCurrent ? "#ffffff" : "rgba(255,255,255,0.85)";
+        context.lineWidth = strokeW;
+        context.setLineDash([strokeW * 3, strokeW * 2]);
+        context.strokeRect(x1, y1, x2 - x1, y2 - y1);
+        context.setLineDash([]);
+        const label = `${idx + 1}. ${(obj.classification?.label || obj.detector_label || "item")}`;
+        const padX = Math.max(6, Math.round(fontSize * 0.5));
+        const padY = Math.max(3, Math.round(fontSize * 0.3));
+        const textW = context.measureText(label).width;
+        const pillH = fontSize + padY * 2;
+        const pillY = Math.max(0, y1 - pillH - 2);
+        context.fillStyle = "rgba(18, 22, 18, 0.78)";
+        context.fillRect(x1, pillY, textW + padX * 2, pillH);
+        context.fillStyle = "#ffffff";
+        context.textBaseline = "top";
+        context.fillText(label, x1 + padX, pillY + padY);
+        context.restore();
+      });
     }
     points.forEach(point => {
       const r = Math.max(5, canvas.width / 135);
@@ -130,7 +158,7 @@ const FurnitureMaskCanvas = forwardRef(function FurnitureMaskCanvas({ image, mas
     return () => { active = false; };
   }, [mask]);
 
-  useEffect(redraw, [points]);
+  useEffect(redraw, [points, detectedObjects, selectedObjectId]);
 
   useImperativeHandle(ref, () => ({
     undo() {
@@ -160,6 +188,20 @@ const FurnitureMaskCanvas = forwardRef(function FurnitureMaskCanvas({ image, mas
     if (disabled || !photoRef.current) return;
     const canvas = canvasRef.current;
     const position = imageCoordinates(event, canvas);
+    if (tool === "select" && !maskRef.current && detectedObjects.length > 0 && onSelectDetected) {
+      // If user clicks inside an auto-detected furniture box, select it immediately (zero GPU wait)
+      const hits = detectedObjects.filter(obj => {
+        if (!Array.isArray(obj.bbox) || obj.bbox.length !== 4) return false;
+        const [x1, y1, x2, y2] = obj.bbox;
+        return position.x >= x1 && position.x <= x2 && position.y >= y1 && position.y <= y2;
+      });
+      if (hits.length > 0) {
+        // Pick smallest matching box when nested (e.g., lamp in front of sofa)
+        hits.sort((a, b) => (a.area_ratio || 1) - (b.area_ratio || 1));
+        onSelectDetected(hits[0]);
+        return;
+      }
+    }
     if (tool === "select" || tool === "include" || tool === "exclude") {
       onPoint({ ...position, label: event.shiftKey || event.button === 2 || tool === "exclude" ? 0 : 1 });
       return;

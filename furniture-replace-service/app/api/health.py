@@ -1,5 +1,7 @@
-"""GET /v1/health — model residency, VRAM, queue depth."""
+"""GET /v1/health & POST /v1/offload — model residency, VRAM, queue depth, handover."""
 from __future__ import annotations
+
+import asyncio
 
 from fastapi import APIRouter
 
@@ -31,3 +33,10 @@ async def health() -> HealthResponse:
             "inpaint_crop_padding": settings.inpaint_crop_padding,
         },
     )
+
+
+@router.post("/offload")
+async def offload() -> dict:
+    """Release all GPU-resident models back to CPU for cross-container GPU handover."""
+    result = await asyncio.to_thread(model_manager.offload_all)
+    return {"status": "offloaded", **result}

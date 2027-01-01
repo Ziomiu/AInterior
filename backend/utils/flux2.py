@@ -84,11 +84,14 @@ def build_furniture_replace_prompt(
     target_category: str | None = None,
     user_prompt: str | None = None,
     product_meta: dict | None = None,
+    scale_guidance: str | None = None,
+    erased_plate: bool = False,
 ) -> str:
     """Build a crisp, unambiguous editing instruction for FLUX.2 Klein 4B."""
     cat = (target_category or "").strip().lower().replace("_", " ")
     target_noun = f"the {cat}" if cat and cat not in ("unknown", "other object") else "the furniture item"
     extra = (user_prompt or "").strip()
+    scale_note = f" {scale_guidance.strip()}" if (scale_guidance or "").strip() else ""
 
     if mode == "reference":
         meta = product_meta or {}
@@ -99,21 +102,36 @@ def build_furniture_replace_prompt(
             if meta.get(k) and str(meta[k]).strip()
         ]
         detail_clause = f" ({', '.join(details)})" if details else ""
+        if erased_plate:
+            lead = (
+                f"Place the exact {name}{detail_clause} shown in the second image into the open cleared "
+                f"floor area located {location} of the first image."
+            )
+        else:
+            lead = (
+                f"Replace ONLY {target_noun} located {location} of the first image with the exact "
+                f"{name}{detail_clause} shown in the second image."
+            )
         base = (
-            f"Replace ONLY {target_noun} located {location} of the first image with the exact "
-            f"{name}{detail_clause} shown in the second image. "
+            f"{lead} "
             "Match the room's camera angle, 3D perspective, realistic scale, floor contact, "
-            "natural lighting, and soft shadows. "
+            "natural lighting, and soft cast shadows."
+            f"{scale_note} "
             "Do NOT move, remove, or alter any other furniture, walls, artwork, lamps, or decor."
         )
         if extra:
             base += f" Additional styling note: {extra}."
         return base
 
+    if erased_plate:
+        lead = f"Place {extra} into the open cleared floor area located {location} of this room."
+    else:
+        lead = f"Replace ONLY {target_noun} located {location} of this room with: {extra}."
     return (
-        f"Replace ONLY {target_noun} located {location} of this room with: {extra}. "
+        f"{lead} "
         "Match the room's camera angle, 3D perspective, realistic scale, floor contact, "
-        "natural lighting, and soft shadows. "
+        "natural lighting, and soft cast shadows."
+        f"{scale_note} "
         "Do NOT move, remove, or alter any other furniture, walls, artwork, lamps, or decor."
     )
 

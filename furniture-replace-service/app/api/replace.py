@@ -57,7 +57,8 @@ async def replace(req: ReplaceRequest, request: Request):
 
         if req.mode == ReplaceMode.prompt:
             final, stage1 = run_prompt_replace(image, mask, prompt, neg, steps, guidance,
-                seed=req.seed, quality=req.quality, mask_growth=req.mask_growth, edge_blend=req.edge_blend)
+                seed=req.seed, quality=req.quality, mask_growth=req.mask_growth, edge_blend=req.edge_blend,
+                clean_first=req.clean_first)
             if stage1 is not None:
                 report_stage("saving")
                 save_png(stage1, settings.results_dir / f"{result_id}_stage1.png")
@@ -65,7 +66,7 @@ async def replace(req: ReplaceRequest, request: Request):
         else:
             final = run_reference_replace(image, mask, product_image, ip_scale, steps, guidance,
                 seed=req.seed, prompt=prompt, mask_growth=req.mask_growth, edge_blend=req.edge_blend,
-                negative_prompt=neg)
+                negative_prompt=neg, clean_first=bool(req.clean_first))
 
         report_stage("saving")
         save_png(final, settings.results_dir / f"{result_id}.png")

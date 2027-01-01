@@ -44,6 +44,62 @@ def _composite(original: Image.Image, generated: Image.Image, mask: Image.Image,
     return Image.fromarray(out.astype(np.uint8), "RGB")
 
 
+def expand_shadow_mask(
+    mask: Image.Image,
+    mask_growth: int = 12,
+    shadow_expansion: bool = True,
+) -> Image.Image:
+    """
+    Dilate the binary mask and optionally extend its lower footprint to cover
+    cast floor/contact shadows beneath the furniture before LaMa removal.
+    """
+    mask_d = dilate_mask(mask, iterations=mask_growth)
+    if not shadow_expansion:
+        return mask_d
+
+    arr = np.array(mask_d.convert("L")) > 127
+    ys, xs = np.nonzero(arr)
+    if len(xs) == 0:
+        return mask_d
+
+    h, w = arr.shape
+    x1, x2 = int(xs.min()), int(xs.max()) + 1
+    y1, y2 = int(ys.min()), int(ys.max()) + 1
+    bw, bh = x2 - x1, y2 - y1
+
+    out = arr.copy()
+    # Expand bottom shadow zone downward and slightly outward along the floor plane
+    foot_y1 = max(0, y1 + int(bh * 0.58))
+    foot_y2 = min(h, y2 + max(10, int(bh * 0.16)))
+    foot_x1 = max(0, x1 - max(8, int(bw * 0.12)))
+    foot_x2 = min(w, x2 + max(8, int(bw * 0.12)))
+
+    # Project lower silhouette downward into the floor contact zone
+    lower_cols = np.any(arr[foot_y1:y2, :], axis=0)
+    col_indices = np.nonzero(lower_cols)[0]
+    if len(col_indices) > 0:
+        cx1 = max(foot_x1, int(col_indices.min()) - max(8, int(bw * 0.10)))
+        cx2 = min(foot_x2, int(col_indices.max()) + max(8, int(bw * 0.10)))
+        out[min(h - 1, y2 - max(4, int(bh * 0.12))):foot_y2, cx1:cx2] = True
+
+    return Image.fromarray((out.astype(np.uint8) * 255), mode="L")
+
+
+def run_lama_erase(
+    image: Image.Image,
+    mask: Image.Image,
+    mask_growth: int = 14,
+    shadow_expansion: bool = True,
+) -> Image.Image:
+    """Erase the masked object (and optionally its cast shadows) with LaMa."""
+    erase_mask = expand_shadow_mask(mask, mask_growth=mask_growth, shadow_expansion=shadow_expansion)
+    report_stage("loading")
+    with model_manager.use("lama") as lama:
+        report_stage("cleaning")
+        cleaned = lama(image, erase_mask)
+    return _composite(image, cleaned, erase_mask, edge_blend=4)
+
+
 def run_prompt_replace(
     image: Image.Image,
     mask: Image.Image,
@@ -55,16 +111,19 @@ def run_prompt_replace(
     quality: str = "balanced",
     mask_growth: int = 6,
     edge_blend: int = 2,
+    clean_first: bool | None = None,
 ) -> tuple[Image.Image, Image.Image | None]:
-    """LaMa clean -> BrushNet paint. Returns (final_composited, stage1_cleaned)."""
+    """LaMa clean -> BrushNet/SD/SDXL paint. Returns (final_composited, stage1_cleaned)."""
     mask_d = dilate_mask(mask, iterations=mask_growth)
+    do_clean = settings.prompt_clean_first if clean_first is None else bool(clean_first)
 
     cleaned_full = None
-    if settings.prompt_clean_first:
+    if do_clean:
+        erase_mask = expand_shadow_mask(mask, mask_growth=max(mask_growth, 12), shadow_expansion=True)
         report_stage("loading")
         with model_manager.use("lama") as lama:
             report_stage("cleaning")
-            cleaned_full = lama(image, mask_d)
+            cleaned_full = _composite(image, lama(image, erase_mask), erase_mask, edge_blend=4)
 
     w, h = image.size
     ww, wh = _work_size(w, h)
@@ -86,7 +145,7 @@ def run_prompt_replace(
         )
 
     report_stage("compositing")
-    final = _composite(image, result, mask_d, edge_blend)
+    final = _composite(cleaned_full if cleaned_full is not None else image, result, mask_d, edge_blend)
     return final, cleaned_full
 
 
@@ -102,12 +161,21 @@ def run_reference_replace(
     mask_growth: int = 6,
     edge_blend: int = 2,
     negative_prompt: str | None = None,
+    clean_first: bool = False,
 ) -> Image.Image:
-    """SD1.5-inpainting + IP-Adapter conditioned on the catalog product photo."""
+    """Optional LaMa clean -> SD1.5-inpainting + IP-Adapter conditioned on the catalog product photo."""
     mask_d = dilate_mask(mask, iterations=mask_growth)
-    w, h = image.size
+    base_image = image
+    if clean_first:
+        erase_mask = expand_shadow_mask(mask, mask_growth=max(mask_growth, 12), shadow_expansion=True)
+        report_stage("loading")
+        with model_manager.use("lama") as lama:
+            report_stage("cleaning")
+            base_image = _composite(image, lama(image, erase_mask), erase_mask, edge_blend=4)
+
+    w, h = base_image.size
     ww, wh = _work_size(w, h)
-    init = image.resize((ww, wh), Image.LANCZOS)
+    init = base_image.resize((ww, wh), Image.LANCZOS)
     mask_work = mask_d.resize((ww, wh), Image.NEAREST)
 
     report_stage("loading")
@@ -131,4 +199,4 @@ def run_reference_replace(
         ).images[0]
 
     report_stage("compositing")
-    return _composite(image, result, mask_d, edge_blend)
+    return _composite(base_image, result, mask_d, edge_blend)

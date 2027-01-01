@@ -104,6 +104,27 @@ class ReplaceMode(str, Enum):
     reference = "reference"
 
 
+class DetectRequest(BaseModel):
+    image: ImageRef
+    max_objects: int = Field(8, ge=1, le=12)
+    box_threshold: float = Field(0.26, ge=0.1, le=0.9)
+
+
+class EraseRequest(BaseModel):
+    image: ImageRef
+    mask: ImageRef
+    mask_growth: int = Field(14, ge=0, le=40)
+    shadow_expansion: bool = True
+
+
+class FitCheckRequest(BaseModel):
+    geometry: dict[str, Any]
+    product_name: str | None = None
+    product_category: str | None = None
+    product_description: str | None = None
+    target_category: str | None = None
+
+
 class ReplaceRequest(BaseModel):
     image: ImageRef
     mask: ImageRef
@@ -123,6 +144,7 @@ class ReplaceRequest(BaseModel):
     quality: Literal["balanced", "quality"] = "balanced"
     mask_growth: int = Field(6, ge=0, le=32)
     edge_blend: int = Field(2, ge=0, le=8)
+    clean_first: bool | None = None
 
 
 class ReplaceResult(BaseModel):

@@ -17,8 +17,9 @@ from PIL import Image, ImageOps
 
 from database.mongo import db
 from schemas.furniture import (
-    FurnitureFlux2ReplaceRequest, FurnitureMatchRequest, FurnitureProductRequest,
-    FurnitureReplaceRequest, FurnitureSegmentRequest,
+    FurnitureDetectRequest, FurnitureFitCheckRequest, FurnitureFlux2ReplaceRequest,
+    FurnitureMatchRequest, FurnitureProductRequest, FurnitureReplaceRequest,
+    FurnitureSegmentRequest,
 )
 from utils.auth_helpers import get_current_user
 from utils import gpu_queue
@@ -45,8 +46,9 @@ _MAX_ASSET_BYTES = 64 * 1024 * 1024
 _THUMBNAIL_CACHE: OrderedDict[str, str] = OrderedDict()
 _THUMBNAIL_CACHE_MAX = 256
 _KNOWN_STAGES = frozenset({
-    "queued", "waiting_for_gpu", "preparing", "loading", "segmenting", "classifying",
-    "cleaning", "generating", "harmonizing", "compositing", "saving", "done", "failed",
+    "queued", "waiting_for_gpu", "preparing", "loading", "detecting", "segmenting",
+    "analyzing_geometry", "classifying", "cleaning", "generating", "harmonizing",
+    "compositing", "saving", "done", "failed",
 })
 _flux2_tasks: set[asyncio.Task] = set()
 
@@ -184,9 +186,18 @@ async def _refresh(job: dict) -> dict:
         updates["stage"] = stage
     if status == "done":
         result = dict(upstream.get("result") or {})
-        field = "mask_url" if job["operation"] == "segment" else "result_url"
-        if not isinstance(result.get(field), str) or not _ASSET_PATH.fullmatch(result[field]):
-            raise HTTPException(502, "Invalid furniture job result")
+        if job["operation"] == "detect":
+            objects = result.get("objects")
+            if not isinstance(objects, list) or any(
+                not isinstance(obj, dict) or not isinstance(obj.get("mask_url"), str)
+                or not _ASSET_PATH.fullmatch(obj["mask_url"])
+                for obj in objects
+            ):
+                raise HTTPException(502, "Invalid furniture detection result")
+        else:
+            field = "mask_url" if job["operation"] == "segment" else "result_url"
+            if not isinstance(result.get(field), str) or not _ASSET_PATH.fullmatch(result[field]):
+                raise HTTPException(502, "Invalid furniture job result")
         updates["service_result"] = result
     if status == "failed":
         updates["error"] = str(upstream.get("error", "Inference failed"))[:500]
@@ -196,7 +207,7 @@ async def _refresh(job: dict) -> dict:
 
 async def _mask(req, current_user):
     job = await _refresh(await _owned_job(req.mask_job_id, current_user))
-    if job["operation"] != "segment" or job["status"] != "done":
+    if job["operation"] not in ("segment", "detect") or job["status"] != "done":
         raise HTTPException(409, "Segmentation must finish first")
     dimensions = await asyncio.to_thread(_validate_image, req.image)
     if list(dimensions) != job["dimensions"]:
@@ -207,6 +218,11 @@ async def _mask(req, current_user):
         if await asyncio.to_thread(_validate_image, req.mask) != dimensions:
             raise HTTPException(400, "Mask dimensions must match the image")
         return {"image_base64": req.mask}, dimensions
+    if job["operation"] == "detect":
+        objects = job["service_result"].get("objects") or []
+        if not objects:
+            raise HTTPException(400, "Select a detected furniture object first")
+        return {"image_url": objects[0]["mask_url"]}, dimensions
     return {"image_url": job["service_result"]["mask_url"]}, dimensions
 
 
@@ -247,6 +263,37 @@ async def segment(req: FurnitureSegmentRequest, current_user: dict = Depends(get
     }, current_user, dimensions)
 
 
+@furniture_router.post("/detect")
+async def detect(req: FurnitureDetectRequest, current_user: dict = Depends(get_current_user)):
+    dimensions = await asyncio.to_thread(_validate_image, req.image)
+    return await _submit("detect", {
+        "image": {"image_base64": req.image},
+        "max_objects": req.max_objects,
+        "box_threshold": req.box_threshold,
+    }, current_user, dimensions)
+
+
+@furniture_router.post("/fit-check")
+async def fit_check(req: FurnitureFitCheckRequest, current_user: dict = Depends(get_current_user)):
+    product_name = req.product_name
+    product_category = req.product_category
+    product_description = req.product_description
+    if req.product_id is not None:
+        record = await products_collection.find_one({"_id": str(UUID(str(req.product_id)))})
+        if not _can_access_product(record, current_user):
+            raise HTTPException(404, "Reference product not found")
+        product_name = product_name or record.get("name")
+        product_category = product_category or record.get("category")
+        product_description = product_description or record.get("description")
+    return await _service("POST", "/v1/fit-check", timeout=15, json={
+        "geometry": req.geometry,
+        "product_name": product_name,
+        "product_category": product_category,
+        "product_description": product_description,
+        "target_category": req.target_category,
+    })
+
+
 @furniture_router.get("/jobs/{job_id}")
 async def job_status(job_id: UUID, current_user: dict = Depends(get_current_user)):
     job = await _refresh(await _owned_job(job_id, current_user))
@@ -255,9 +302,22 @@ async def job_status(job_id: UUID, current_user: dict = Depends(get_current_user
         upstream = job["service_result"]
         if job["operation"] == "segment":
             result = {"mask": await _asset(upstream["mask_url"]), "bbox": upstream.get("bbox"), "score": upstream.get("score")}
-            for field in ("classification", "mask_review_required"):
+            for field in ("classification", "mask_review_required", "geometry"):
                 if field in upstream:
                     result[field] = upstream[field]
+        elif job["operation"] == "detect":
+            hydrated = []
+            for obj in upstream.get("objects", []):
+                hydrated.append({
+                    **{k: v for k, v in obj.items() if k != "mask_url"},
+                    "mask": await _asset(obj["mask_url"]),
+                })
+            result = {
+                "objects": hydrated,
+                "image_width": upstream.get("image_width"),
+                "image_height": upstream.get("image_height"),
+                "elapsed_seconds": upstream.get("elapsed_seconds"),
+            }
         elif job["operation"] == "replace_flux2":
             result = {**upstream, **job["metadata"]}
         else:
@@ -379,9 +439,34 @@ async def _run_flux2_job(
         room_img = await asyncio.to_thread(_decode_rgb_exif, req.image)
         mask_img = await asyncio.to_thread(_decode_rgb_exif, mask_b64)
 
-        crop_box = await asyncio.to_thread(compute_context_crop, room_img.size, mask_img)
-        crop_img = room_img.crop(crop_box)
-        crop_mask = mask_img.resize(room_img.size, Image.NEAREST).crop(crop_box)
+        base_room_img = room_img
+        erased_plate = False
+        if req.erase_first:
+            await jobs_collection.update_one(
+                {"_id": job_id, "user_id": user_id},
+                {"$set": {"stage": "cleaning"}},
+            )
+            erase_res = await _gpu_service(
+                "POST",
+                "/v1/erase",
+                {"_id": user_id},
+                "erase",
+                json={
+                    "image": {"image_base64": req.image},
+                    "mask": mask_ref,
+                    "mask_growth": max(int(req.mask_growth), 14),
+                    "shadow_expansion": True,
+                },
+            )
+            stage1_url = erase_res.get("result_url")
+            if isinstance(stage1_url, str) and _ASSET_PATH.fullmatch(stage1_url):
+                cleaned_b64 = await _asset(stage1_url)
+                base_room_img = await asyncio.to_thread(_decode_rgb_exif, cleaned_b64)
+                erased_plate = True
+
+        crop_box = await asyncio.to_thread(compute_context_crop, base_room_img.size, mask_img)
+        crop_img = base_room_img.crop(crop_box)
+        crop_mask = mask_img.resize(base_room_img.size, Image.NEAREST).crop(crop_box)
         location = await asyncio.to_thread(describe_mask_location, crop_img.size, crop_mask)
         work_w, work_h = fit_flux2_dimensions(crop_img.width, crop_img.height, max_side=768)
 
@@ -424,6 +509,8 @@ async def _run_flux2_job(
                 target_category=req.target_category,
                 user_prompt=req.prompt,
                 product_meta=product_meta,
+                scale_guidance=req.scale_guidance,
+                erased_plate=erased_plate,
             )
         else:
             instruction = build_furniture_replace_prompt(
@@ -431,6 +518,8 @@ async def _run_flux2_job(
                 location=location,
                 target_category=req.target_category,
                 user_prompt=req.prompt,
+                scale_guidance=req.scale_guidance,
+                erased_plate=erased_plate,
             )
 
         workflow = build_flux2_edit_workflow(
@@ -456,7 +545,7 @@ async def _run_flux2_job(
         generated_crop = await asyncio.to_thread(string_to_image, generated_b64)
         final_img = await asyncio.to_thread(
             blend_context_replacement,
-            room_img,
+            base_room_img,
             generated_crop,
             crop_box,
             mask_img,
@@ -480,7 +569,8 @@ async def _run_flux2_job(
                 metadata={
                     "mode": "furniture-replace",
                     "replacement_mode": req.mode,
-                    "model": FLUX2_MODEL_ID,
+                    "model": f"lama+{FLUX2_MODEL_ID}" if erased_plate else FLUX2_MODEL_ID,
+                    "erase_first": erased_plate,
                     "prompt": req.prompt or "",
                     "reference_name": req.reference_name,
                     "seed": req.seed,
@@ -502,7 +592,8 @@ async def _run_flux2_job(
                         "image_id": image_id,
                         "elapsed_seconds": elapsed_seconds,
                         "seed": req.seed,
-                        "model": FLUX2_MODEL_ID,
+                        "model": f"lama+{FLUX2_MODEL_ID}" if erased_plate else FLUX2_MODEL_ID,
+                        "erase_first": erased_plate,
                     },
                 }
             },

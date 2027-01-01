@@ -39,9 +39,10 @@ class Settings(BaseSettings):
     qdrant_url: str = "http://localhost:6333"
     qdrant_collection: str = "catalog_products"
 
-    # Segmentation: click-driven. The user clicks the object to replace and SAM
-    # 2.1 returns its mask — no text prompts in the interactive path.
+    # Segmentation: SAM 2.1 (click-driven + box-prompted auto-detection).
     sam2_model: str = "facebook/sam2.1-hiera-large"
+    detector_model: str = "IDEA-Research/grounding-dino-tiny"
+    depth_model: str = "depth-anything/Depth-Anything-V2-Small-hf"
 
     clip_model: str = "openai/clip-vit-base-patch32"
     clip_embed_dim: int = 512

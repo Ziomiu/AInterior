@@ -60,3 +60,16 @@ class GPUQueueAPIKeyTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "recovered"})
         self.recover_mock.assert_awaited_once_with("ticket", "GPU checked idle by operator")
+
+    def test_acquire_triggers_cross_container_vram_handover(self):
+        with patch.object(queue_controller, "status", AsyncMock(return_value={"ticket_id": "t1", "operation": "furniture:replace"})), \
+             patch.object(queue_controller, "acquire", AsyncMock()) as acquire_mock, \
+             patch.object(queue_controller, "prepare_gpu_for", AsyncMock()) as handover_mock:
+            response = self.client.post(
+                "/internal/gpu-queue/t1/acquire",
+                json={"claim_id": "claim-1"},
+                headers={"X-Service-Key": "queue-test-key"},
+            )
+        self.assertEqual(response.status_code, 200)
+        acquire_mock.assert_awaited_once_with("t1", "claim-1")
+        handover_mock.assert_awaited_once_with("furniture:replace")

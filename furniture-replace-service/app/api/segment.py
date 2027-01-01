@@ -13,6 +13,7 @@ from app.config import settings
 from app.gpu_queue import ticket_id_from_request
 from app.jobs.queue import job_queue, report_stage
 from app.models.classification import unknown_classification
+from app.models.geometry import DepthEstimator, analyze_object_geometry
 from app.models.manager import model_manager
 from app.models.matching import ClipEmbedder
 from app.models.segmentation import Segmenter
@@ -75,6 +76,23 @@ async def segment(req: SegmentRequest, request: Request):
         mask_review_required = mask_review_required or classification.get("uncertain", True)
         bbox = bbox or (0, 0, image.width, image.height)
 
+        geometry = None
+        try:
+            depth_map = None
+            try:
+                with model_manager.use("depth") as depth_est:
+                    if isinstance(depth_est, DepthEstimator):
+                        depth_map = depth_est.predict_depth(image)
+            except Exception:
+                logger.debug("Depth estimation skipped for click segmentation")
+            geometry = analyze_object_geometry(
+                mask_arr,
+                depth_map,
+                category=classification.get("category"),
+            )
+        except Exception:
+            logger.debug("Geometry analysis skipped for click segmentation")
+
         mask_id = uuid.uuid4().hex
         report_stage("saving")
         save_png(mask_img, settings.masks_dir / f"{mask_id}.png")
@@ -85,6 +103,7 @@ async def segment(req: SegmentRequest, request: Request):
             "score": round(score, 4),
             "classification": classification,
             "mask_review_required": mask_review_required,
+            "geometry": geometry,
             "image_width": image.width,
             "image_height": image.height,
         }

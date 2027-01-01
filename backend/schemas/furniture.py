@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, model_validator
@@ -13,6 +13,21 @@ class FurniturePoint(BaseModel):
 class FurnitureSegmentRequest(BaseModel):
     image: str = Field(min_length=1, max_length=7_000_000)
     points: list[FurniturePoint] = Field(min_length=1, max_length=64)
+
+
+class FurnitureDetectRequest(BaseModel):
+    image: str = Field(min_length=1, max_length=7_000_000)
+    max_objects: int = Field(8, ge=1, le=12)
+    box_threshold: float = Field(0.26, ge=0.1, le=0.9)
+
+
+class FurnitureFitCheckRequest(BaseModel):
+    geometry: dict[str, Any]
+    product_id: UUID | None = None
+    product_name: str | None = Field(None, max_length=200)
+    product_category: str | None = Field(None, max_length=100)
+    product_description: str | None = Field(None, max_length=2000)
+    target_category: str | None = Field(None, max_length=100)
 
 
 class FurnitureMaskRequest(BaseModel):
@@ -38,6 +53,7 @@ class FurnitureReplaceRequest(FurnitureMaskRequest):
     ip_scale: float = Field(0.85, ge=0, le=1.5)
     mask_growth: int = Field(6, ge=0, le=32)
     edge_blend: int = Field(2, ge=0, le=8)
+    clean_first: bool | None = None
 
     @model_validator(mode="after")
     def validate_mode(self):
@@ -57,10 +73,12 @@ class FurnitureFlux2ReplaceRequest(FurnitureMaskRequest):
     reference_image: str | None = Field(None, min_length=1, max_length=7_000_000)
     reference_name: str | None = Field(None, max_length=150)
     target_category: str | None = Field(None, max_length=100)
+    scale_guidance: str | None = Field(None, max_length=600)
     seed: int = Field(0, ge=0, le=2**32 - 1)
     mask_growth: int = Field(10, ge=0, le=32)
     edge_blend: int = Field(10, ge=0, le=24)
     harmonize_lighting: bool = True
+    erase_first: bool = False
     save_to_gallery: bool = True
 
     @model_validator(mode="after")

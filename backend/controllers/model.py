@@ -15,6 +15,7 @@ from huggingface_hub import login
 
 from utils.auth_helpers import get_current_user
 from utils import gpu_queue
+from utils.gpu_handover import prepare_gpu_for
 from utils.flux2 import (
     FLUX2_MODEL_ID,
     build_flux2_edit_workflow,
@@ -227,6 +228,7 @@ async def _generate_with_gpu_slot(prompt_json, user_id: str, operation: str, gen
 
     heartbeat_task = asyncio.create_task(_gpu_heartbeat(ticket_id, claim_id))
     try:
+        await prepare_gpu_for(f"comfyui:{operation}")
         if generation_timeout is None:
             image = await _get_comfyui_image(prompt_json)
         else:

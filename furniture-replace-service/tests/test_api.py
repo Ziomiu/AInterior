@@ -37,9 +37,32 @@ class ApiTests(unittest.TestCase):
         response = self.client.get("/v1/health")
         self.assertEqual(response.status_code, 200)
         self.assertTrue(self.service.settings.results_dir.is_dir())
-        self.assertEqual(len(response.json()["models"]), 6)
+        self.assertEqual(len(response.json()["models"]), 8)
         self.assertIn("sam2_model", response.json()["inference_config"])
         self.assertNotIn("service_api_key", response.json()["inference_config"])
+
+    def test_offload_endpoint_releases_models(self):
+        response = self.client.post("/v1/offload")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "offloaded")
+        self.assertIn("offloaded", response.json())
+
+    def test_fit_check_flags_oversized_bookcase_in_chair_spot(self):
+        response = self.client.post("/v1/fit-check", json={
+            "geometry": {
+                "px_per_cm": 3.0,
+                "original_cm": {"width_cm": 78.0, "height_cm": 88.0},
+                "available_cm": {"width_cm": 115.0, "height_cm": 130.0},
+            },
+            "product_name": "BILLY Bookcase - white 80x28x202 cm",
+            "product_category": "shelf",
+            "target_category": "chair",
+        })
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["verdict"], "too_large")
+        self.assertFalse(body["fits"])
+        self.assertEqual(body["product_cm"]["height_cm"], 202.0)
 
     def test_invalid_service_key_returns_401_not_500(self):
         self.service.settings.service_api_key = "unit-test-key"

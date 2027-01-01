@@ -9,10 +9,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import catalog, health, jobs, match, replace, segment
+from app.api import catalog, detect, health, jobs, match, replace, segment
 from app.catalog.store import catalog_store
 from app.config import settings
 from app.jobs.queue import job_queue
+from app.models.detection import register_detection_models
+from app.models.geometry import register_geometry_models
 from app.models.inpainting import register_inpainting_models
 from app.models.manager import model_manager
 from app.models.matching import register_matching_model
@@ -37,6 +39,8 @@ async def lifespan(app: FastAPI):
     # first use of each model (see ModelManager), so the service starts in ~1s
     # regardless of how many models it knows about.
     register_segmentation_models()
+    register_detection_models()
+    register_geometry_models()
     register_matching_model()
     register_inpainting_models()
     logger.info(f"Models registered. Device: {model_manager.device}")
@@ -74,6 +78,7 @@ async def check_service_key(request: Request, call_next):
 
 
 app.include_router(segment.router)
+app.include_router(detect.router)
 app.include_router(match.router)
 app.include_router(replace.router)
 app.include_router(catalog.router)

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import axios from "axios";
-import { LuArrowRight, LuCheck, LuDownload, LuEraser, LuImagePlus, LuMinus, LuMousePointer2, LuPaintbrush, LuPlus, LuRefreshCw, LuSave, LuSearch, LuSlidersHorizontal, LuSparkles, LuUndo2, LuX } from "react-icons/lu";
+import { LuAlertTriangle, LuArrowRight, LuCheck, LuDownload, LuEraser, LuImagePlus, LuMinus, LuMousePointer2, LuPaintbrush, LuPlus, LuRefreshCw, LuRuler, LuSave, LuScanSearch, LuSearch, LuSlidersHorizontal, LuSparkles, LuUndo2, LuX } from "react-icons/lu";
 import Button from "../../../components/ui/Button";
 import Input from "../../../components/ui/Input";
 import FurnitureMaskCanvas from "../../../components/FurnitureMaskCanvas";
@@ -15,28 +15,40 @@ const options = signal => ({ headers: { Authorization: `Bearer ${localStorage.ge
 const stageLabels = {
   queued: "Queued", waiting_for_gpu: "Waiting for GPU", preparing: "Preparing image",
   loading: "Loading model",
-  loading_segmenter: "Loading selection model", segmenting: "Selecting furniture",
+  detecting: "Detecting furniture items",
+  loading_segmenter: "Loading selection model", segmenting: "Segmenting furniture (SAM 2.1)",
+  analyzing_geometry: "Estimating room geometry & depth",
   loading_classifier: "Loading recognition model", classifying: "Recognizing furniture",
-  loading_cleaner: "Loading cleanup model", cleaning: "Removing furniture",
+  loading_cleaner: "Loading cleanup model", cleaning: "Erasing old item & shadows (LaMa)",
   loading_generator: "Loading replacement model", generating: "Generating replacement",
   harmonizing: "Harmonizing lighting & shadows",
   compositing: "Blending replacement", saving: "Saving image", running: "Processing",
 };
 const ENGINE_META = {
   flux2: {
-    label: "FLUX.2 Klein 4B",
+    label: "FLUX.2 Klein 4B (Direct)",
     tier: "Recommended · Best local (Free)",
-    description: "Open-source 4-step model · 3D perspective matching, lighting harmonization & pixel-exact background.",
+    description: "Single-pass 4-step rectified-flow edit · context crop, LAB lighting harmonization & pixel-exact background.",
+  },
+  lama_flux2: {
+    label: "LaMa + FLUX.2 Klein 4B",
+    tier: "Two-Stage Shadow-Erase (Free)",
+    description: "Stage 1: LaMa erases the old item & cast shadows cleanly. Stage 2: FLUX.2 inserts the new furniture.",
+  },
+  sd15_ip: {
+    label: "LaMa + SD 1.5 / IP-Adapter Plus",
+    tier: "Thesis SD 1.5 Pipeline (Free)",
+    description: "LaMa + SD 1.5 Inpainting (text mode) or SD 1.5 Inpainting + IP-Adapter Plus (catalog reference mode).",
+  },
+  sdxl: {
+    label: "LaMa + SDXL Inpainting 1.0",
+    tier: "High-Res SDXL Baseline (Free)",
+    description: "LaMa cleanup + 1024px SDXL Inpainting baseline (best for text-description replacements).",
   },
   gemini: {
     label: "Gemini Cloud (Nano Banana)",
-    tier: "Highest quality · Paid API / BYOK",
-    description: "Google cloud multimodal image generation · uses your API key or optional server daily quota.",
-  },
-  local: {
-    label: "SD 1.5 / SDXL (BrushNet / IP-Adapter)",
-    tier: "Fast legacy · Low VRAM",
-    description: "Lightweight local Stable Diffusion baseline for quick drafts and thesis comparison.",
+    tier: "Cloud · Paid API / BYOK",
+    description: "Google cloud multimodal editing · uses your API key or optional server daily quota.",
   },
 };
 const categoryAliases = {
@@ -92,6 +104,11 @@ export default function FurnitureReplace() {
   const [points, setPoints] = useState([]);
   const [mask, setMask] = useState(null);
   const [maskJob, setMaskJob] = useState(null);
+  const [detectJob, setDetectJob] = useState(null);
+  const [detectedObjects, setDetectedObjects] = useState([]);
+  const [selectedObjectId, setSelectedObjectId] = useState(null);
+  const [geometry, setGeometry] = useState(null);
+  const [fitCheck, setFitCheck] = useState(null);
   const [accepted, setAccepted] = useState(false);
   const [tool, setTool] = useState("select");
   const [correcting, setCorrecting] = useState(false);
@@ -188,26 +205,90 @@ export default function FurnitureReplace() {
     }
   };
 
-  const resetMask = () => { setMask(null); setMaskJob(null); setAccepted(false); setClassification(null); setCategoryFilter("all"); setResult(null); setSaved(false); };
+  const resetMask = () => { setMask(null); setMaskJob(null); setSelectedObjectId(null); setGeometry(null); setFitCheck(null); setAccepted(false); setClassification(null); setCategoryFilter("all"); setResult(null); setSaved(false); };
+
+  const applyDetectedObject = (obj, jobIdOverride = null) => {
+    setSelectedObjectId(obj.object_id);
+    setPoints([]);
+    setMask(`data:image/png;base64,${obj.mask}`);
+    setMaskJob(jobIdOverride || detectJob);
+    setClassification(obj.classification || null);
+    setGeometry(obj.geometry || null);
+    setFitCheck(null);
+    const detectedCat = obj.classification && !obj.classification.uncertain && obj.classification.category !== "unknown"
+      ? normalizedCategory(obj.classification.category)
+      : "all";
+    const hasCategoryProducts = detectedCat !== "all" && products.some(product => normalizedCategory(product.category) === detectedCat);
+    setCategoryFilter(hasCategoryProducts ? detectedCat : "all");
+    setAccepted(true);
+    setResult(null);
+    setSaved(false);
+    setComparison("original");
+  };
+
+  const detectFurniture = sourcePhoto => run(async signal => {
+    const targetPhoto = sourcePhoto || photo;
+    if (!targetPhoto) return;
+    setActiveOp("detect");
+    setStatus("detecting");
+    setDetectedObjects([]);
+    setDetectJob(null);
+    const response = await axios.post("/api/furniture/detect", { image: base64(targetPhoto) }, options(signal));
+    const outcome = await waitForFurnitureJob(response.data.job_id, signal, setStatus);
+    const objs = outcome.objects || [];
+    setDetectedObjects(objs);
+    setDetectJob(response.data.job_id);
+    if (objs.length === 1) {
+      applyDetectedObject(objs[0], response.data.job_id);
+    }
+  });
+
   const choosePhoto = async event => {
     const file = event.target.files?.[0];
     if (!file) return;
     try {
       const source = await readPhoto(file);
-      setPhoto(source); setPoints([]); resetMask(); setSelected(null); setError(""); setCorrecting(false); setTool("select");
+      setPhoto(source); setPoints([]); setDetectedObjects([]); setDetectJob(null);
+      resetMask(); setSelected(null); setError(""); setCorrecting(false); setTool("select");
+      if (available) {
+        detectFurniture(source);
+      }
     } catch (failure) { setError(failure.message); }
     event.target.value = "";
   };
 
+  useEffect(() => {
+    if (!geometry || !selected || mode !== "reference") {
+      setFitCheck(null);
+      return;
+    }
+    const controller = new AbortController();
+    const targetCat = classification && !classification.uncertain ? classification.category : undefined;
+    axios.post("/api/furniture/fit-check", {
+      geometry,
+      product_id: selected.product_id,
+      product_name: selected.name,
+      product_category: selected.category,
+      product_description: selected.description,
+      target_category: targetCat,
+    }, options(controller.signal))
+      .then(res => setFitCheck(res.data))
+      .catch(() => {});
+    return () => controller.abort();
+  }, [geometry, selected, mode, classification]);
+
   const segment = nextPoints => run(async signal => {
     setActiveOp("segment");
     setAccepted(false);
+    setSelectedObjectId(null);
     setStatus("queued");
     const response = await axios.post("/api/furniture/segment", { image: base64(photo), points: nextPoints }, options(signal));
     const outcome = await waitForFurnitureJob(response.data.job_id, signal, setStatus);
     setMask(`data:image/png;base64,${outcome.mask}`);
     setMaskJob(response.data.job_id);
     setClassification(outcome.classification || null);
+    setGeometry(outcome.geometry || null);
+    setFitCheck(null);
     const detectedCat = outcome.classification && !outcome.classification.uncertain && outcome.classification.category !== "unknown"
       ? normalizedCategory(outcome.classification.category)
       : "all";
@@ -272,7 +353,7 @@ export default function FurnitureReplace() {
     }
     const nextSeed = randomSeed ? Math.floor(Math.random() * 4294967296) : Number(seed);
     setSeed(nextSeed); setResult(null); setSaved(false);
-    if (engine === "flux2") {
+    if (engine === "flux2" || engine === "lama_flux2") {
       setStatus("queued");
       const targetCat = classification && !classification.uncertain ? classification.category : undefined;
       const response = await axios.post("/api/furniture/replace/flux2", {
@@ -281,6 +362,8 @@ export default function FurnitureReplace() {
         product_id: mode === "reference" ? selected.product_id : undefined,
         reference_name: mode === "reference" ? selected.name : undefined,
         target_category: targetCat,
+        scale_guidance: fitCheck?.scale_guidance || undefined,
+        erase_first: engine === "lama_flux2",
         seed: nextSeed, mask_growth: Number(growth), edge_blend: Number(edgeBlend),
         harmonize_lighting: harmonizeLighting, save_to_gallery: true,
       }, options(signal));
@@ -291,11 +374,12 @@ export default function FurnitureReplace() {
       return;
     }
     setStatus("queued");
+    const effectiveQuality = (engine === "sdxl" && mode === "prompt") ? "quality" : "balanced";
     const response = await axios.post("/api/furniture/replace", {
       image: base64(photo), mask: base64(mask), mask_job_id: maskJob, mode,
       prompt: mode === "prompt" ? prompt.trim() : undefined, negative_prompt: negative,
       product_id: mode === "reference" ? selected.product_id : undefined,
-      quality: mode === "reference" ? "balanced" : quality, seed: nextSeed,
+      quality: effectiveQuality, clean_first: true, seed: nextSeed,
       steps: Number(steps), guidance_scale: Number(guidance), ip_scale: Number(ipScale), mask_growth: Number(growth),
     }, options(signal));
     const outcome = await waitForFurnitureJob(response.data.job_id, signal, setStatus);
@@ -304,12 +388,16 @@ export default function FurnitureReplace() {
 
   const editResultFurther = () => {
     if (!result?.image) return;
-    setPhoto(`data:image/png;base64,${result.image}`);
+    const nextPhoto = `data:image/png;base64,${result.image}`;
+    setPhoto(nextPhoto);
     setPoints([]);
+    setDetectedObjects([]);
+    setDetectJob(null);
     resetMask();
     setCorrecting(false);
     setTool("select");
-    toaster.create({ title: "Result loaded as room photo — click another item to replace", status: "success", duration: 3000 });
+    toaster.create({ title: "Result loaded as room photo — scanning furniture", status: "success", duration: 3000 });
+    if (available) detectFurniture(nextPhoto);
   };
 
   const save = () => run(async signal => {
@@ -344,10 +432,37 @@ export default function FurnitureReplace() {
             <input aria-label="Room photo" className="hidden" type="file" accept="image/*" disabled={busy} onChange={choosePhoto} />
           </label>
           {iconButton("Select furniture", <LuMousePointer2 />, () => { setCorrecting(false); setTool("select"); setComparison("original"); }, !photo, !correcting)}
+          <button type="button" onClick={() => detectFurniture(photo)} disabled={busy || !photo || !available}
+            className="inline-flex items-center gap-2 px-3 h-10 text-sm border border-foreground/20 rounded-sm disabled:opacity-40 hover:bg-foreground/5"><LuScanSearch /> Auto-detect</button>
           <button type="button" onClick={() => { setCorrecting(!correcting); setTool(correcting ? "select" : "include"); setComparison("original"); }} disabled={busy || !mask}
             aria-expanded={correcting} className="inline-flex items-center gap-2 px-3 h-10 text-sm border border-foreground/20 rounded-sm disabled:opacity-40 hover:bg-foreground/5"><LuSlidersHorizontal /> Correct mask</button>
           {iconButton("Clear selection", <LuX />, () => { setPoints([]); resetMask(); setCorrecting(false); setTool("select"); }, !photo)}
         </div>
+        {detectedObjects.length > 0 && !result && (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs" role="group" aria-label="Detected replaceable furniture">
+            <span className="text-muted mr-1">Detected ({detectedObjects.length}):</span>
+            {detectedObjects.map((obj, idx) => {
+              const active = selectedObjectId === obj.object_id;
+              const label = obj.classification?.label || obj.detector_label || "Item";
+              const conf = Math.round((obj.classification?.confidence || obj.score || 0) * 100);
+              return (
+                <button
+                  type="button"
+                  key={obj.object_id}
+                  disabled={busy}
+                  onClick={() => applyDetectedObject(obj)}
+                  className={`rounded-full px-3 py-1 border capitalize transition cursor-pointer ${
+                    active
+                      ? "bg-accent text-accent-foreground border-accent font-medium"
+                      : "border-foreground/20 hover:bg-foreground/5 text-foreground"
+                  }`}
+                >
+                  {idx + 1}. {label} {conf > 0 ? `${conf}%` : ""}
+                </button>
+              );
+            })}
+          </div>
+        )}
         {correcting && <div role="toolbar" aria-label="Mask correction" className="flex flex-wrap items-center gap-2 border-t border-foreground/10 pt-3">
           {iconButton("Include point", <LuPlus />, () => setTool("include"), !photo, tool === "include")}
           {iconButton("Exclude point", <LuMinus />, () => setTool("exclude"), !photo, tool === "exclude")}
@@ -370,15 +485,13 @@ export default function FurnitureReplace() {
             <GlassProcessingOverlay
               stage={stageLabels[status] || status || "Processing"}
               engineLabel={
-                activeOp === "segment"
-                  ? "SAM 2.1"
-                  : activeOp === "match" || activeOp === "ingest"
-                    ? "CLIP + Qdrant"
-                    : engine === "flux2"
-                      ? "FLUX.2 Klein 4B"
-                      : engine === "gemini"
-                        ? "Gemini Cloud"
-                        : "SD / BrushNet"
+                activeOp === "detect"
+                  ? "Grounded-SAM 2 + Depth"
+                  : activeOp === "segment"
+                    ? "SAM 2.1"
+                    : activeOp === "match" || activeOp === "ingest"
+                      ? "CLIP + Qdrant"
+                      : ENGINE_META[engine]?.label || "FLUX.2 Klein 4B"
               }
               elapsed={elapsed}
               onCancel={() => controllerRef.current?.abort()}
@@ -386,8 +499,11 @@ export default function FurnitureReplace() {
           )}
           {result && comparison === "split" ? <BeforeAfterSlider beforeSrc={photo} afterSrc={`data:image/png;base64,${result.image}`} />
             : result && comparison === "result" ? <img src={`data:image/png;base64,${result.image}`} alt="Replacement result" className="w-full h-auto" />
-            : photo ? <FurnitureMaskCanvas key={maskJob || "unsegmented"} ref={editorRef} image={photo} mask={mask} points={points} tool={tool} brushSize={brushSize} disabled={busy || !available}
+            : photo ? <FurnitureMaskCanvas key={maskJob || "unsegmented"} ref={editorRef} image={photo} mask={mask} points={points}
+              detectedObjects={detectedObjects} selectedObjectId={selectedObjectId}
+              tool={tool} brushSize={brushSize} disabled={busy || !available}
               onPoint={selectPoint}
+              onSelectDetected={obj => applyDetectedObject(obj)}
               onMaskChange={next => { setMask(next); setAccepted(false); setClassification(null); setCategoryFilter("all"); setResult(null); setSaved(false); }} />
             : <label className="min-h-[360px] md:min-h-[520px] flex flex-col items-center justify-center text-muted gap-4 cursor-pointer bg-[radial-gradient(circle_at_1px_1px,rgba(120,142,109,0.12)_1px,transparent_0)] bg-[size:20px_20px]">
               <LuImagePlus size={36} /><span className="text-sm">Add room photo</span>
@@ -421,7 +537,7 @@ export default function FurnitureReplace() {
       <aside aria-label="Replacement panel" className="min-w-0 space-y-5 lg:border-l lg:border-foreground/10 lg:pl-6">
         <h2 className="font-serif text-xl font-semibold">Replacement</h2>
         <div role="tablist" aria-label="Replacement mode" className="grid grid-cols-2 border border-foreground/20 rounded-sm">
-          {["reference", "prompt"].map(tab => <button role="tab" aria-selected={mode === tab} disabled={busy} key={tab} onClick={() => { setMode(tab); if (tab === "reference") setQuality("balanced"); }} className={`px-3 py-2 text-sm ${mode === tab ? "bg-foreground text-background" : "hover:bg-foreground/5"}`}>{tab === "reference" ? "Catalog" : "Description"}</button>)}
+          {["reference", "prompt"].map(tab => <button role="tab" aria-selected={mode === tab} disabled={busy} key={tab} onClick={() => { setMode(tab); if (tab === "reference") { setQuality("balanced"); if (engine === "sdxl") setEngine("flux2"); } }} className={`px-3 py-2 text-sm ${mode === tab ? "bg-foreground text-background" : "hover:bg-foreground/5"}`}>{tab === "reference" ? "Catalog" : "Description"}</button>)}
         </div>
         {mode === "prompt" ? <>
           <label className="block text-sm space-y-2"><span>Replacement description</span><textarea aria-label="Replacement description" placeholder="An olive velvet armchair with oak legs" value={prompt} onChange={event => setPrompt(event.target.value)} disabled={busy} rows={4} maxLength={2000} className="w-full p-3 rounded-md border border-foreground/15 bg-transparent focus:ring-2 focus:ring-accent outline-none" /></label>
@@ -465,11 +581,35 @@ export default function FurnitureReplace() {
           </div>
           {!visibleProducts.length && <div className="py-6 text-center space-y-3"><p className="text-sm text-muted">{products.length ? "No matching products" : "No catalog products"}</p>{categoryFilter !== "all" && <button type="button" className="text-sm underline underline-offset-4" onClick={() => setCategoryFilter("all")}>All categories</button>}</div>}
           {selected && <div className="flex items-center gap-3 border-t border-foreground/10 pt-3 text-sm"><LuCheck className="text-accent shrink-0" /><span className="min-w-0 break-words flex-1">{selected.name}</span>{iconButton("Clear product", <LuX />, () => setSelected(null))}</div>}
-          {selected && (engine === "flux2" || engine === "gemini") && (
+          {selected && (engine === "flux2" || engine === "lama_flux2" || engine === "gemini") && (
             <label className="block text-xs text-muted space-y-1">
               <span>Optional styling note</span>
               <Input aria-label="Optional styling note" placeholder="e.g. angle slightly toward the window" value={stylingNote} onChange={event => setStylingNote(event.target.value)} disabled={busy} />
             </label>
+          )}
+          {fitCheck && (
+            <div
+              role="status"
+              className={`rounded-md border p-2.5 text-xs space-y-1 ${
+                fitCheck.verdict === "too_large"
+                  ? "border-red-500/40 bg-red-500/10 text-red-900 dark:text-red-200"
+                  : fitCheck.verdict === "tight"
+                    ? "border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200"
+                    : "border-accent/40 bg-accent/10 text-foreground"
+              }`}
+            >
+              <div className="flex items-center gap-1.5 font-semibold">
+                {fitCheck.verdict === "too_large" ? <LuAlertTriangle className="shrink-0 text-red-500" /> : <LuRuler className="shrink-0 text-accent" />}
+                <span>
+                  {fitCheck.verdict === "too_large"
+                    ? "Geometry warning: too large for this spot"
+                    : fitCheck.verdict === "tight"
+                      ? "Geometry check: tight fit"
+                      : "Geometry check: fits space"}
+                </span>
+              </div>
+              <p className="opacity-90">{fitCheck.summary}</p>
+            </div>
           )}
           {selected?.source_url?.startsWith("https://www.ikea.com/") && <a href={selected.source_url} target="_blank" rel="noopener noreferrer" className="block text-sm underline underline-offset-4">IKEA product details</a>}
         </>}
@@ -495,29 +635,33 @@ export default function FurnitureReplace() {
         <details className="border-b border-foreground/15 pb-3"><summary className="text-sm cursor-pointer">Parameters &amp; model</summary>
           <div className="space-y-4 pt-4">
             <fieldset disabled={busy} className="space-y-2">
-              <legend className="text-sm font-medium mb-1">Generation model</legend>
+              <legend className="text-sm font-medium mb-1">Generation pipeline</legend>
               <div className="space-y-2">
-                {["flux2", "gemini", "local"].map(key => (
-                  <button
-                    type="button"
-                    key={key}
-                    aria-pressed={engine === key}
-                    onClick={() => setEngine(key)}
-                    className={`w-full text-left rounded-md border p-2.5 transition cursor-pointer ${
-                      engine === key
-                        ? "border-accent bg-accent/10 ring-1 ring-accent"
-                        : "border-foreground/15 hover:bg-foreground/5"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-medium">{ENGINE_META[key].label}</span>
-                      <span className="text-[11px] rounded-full border border-foreground/15 px-2 py-0.5 text-muted shrink-0">
-                        {ENGINE_META[key].tier}
-                      </span>
-                    </div>
-                    <p className="text-xs text-muted mt-1">{ENGINE_META[key].description}</p>
-                  </button>
-                ))}
+                {["flux2", "lama_flux2", "sd15_ip", "sdxl", "gemini"].map(key => {
+                  const disabledOpt = key === "sdxl" && mode === "reference";
+                  return (
+                    <button
+                      type="button"
+                      key={key}
+                      disabled={disabledOpt}
+                      aria-pressed={engine === key}
+                      onClick={() => setEngine(key)}
+                      className={`w-full text-left rounded-md border p-2.5 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                        engine === key
+                          ? "border-accent bg-accent/10 ring-1 ring-accent"
+                          : "border-foreground/15 hover:bg-foreground/5"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-medium">{ENGINE_META[key].label}</span>
+                        <span className="text-[11px] rounded-full border border-foreground/15 px-2 py-0.5 text-muted shrink-0">
+                          {ENGINE_META[key].tier}
+                        </span>
+                      </div>
+                      <p className="text-xs text-muted mt-1">{ENGINE_META[key].description}</p>
+                    </button>
+                  );
+                })}
               </div>
             </fieldset>
 
@@ -539,27 +683,24 @@ export default function FurnitureReplace() {
               </div>
             )}
 
-            {engine === "flux2" && (
+            {(engine === "flux2" || engine === "lama_flux2") && (
               <label className="flex items-center justify-between text-sm" htmlFor="harmonize-lighting">
                 <span>Lighting &amp; shadow harmonization</span>
                 <input id="harmonize-lighting" type="checkbox" checked={harmonizeLighting} disabled={busy} onChange={event => setHarmonizeLighting(event.target.checked)} className="w-4 h-4 accent-accent" />
               </label>
             )}
 
-            {engine === "local" && mode === "prompt" && <fieldset disabled={busy} className="space-y-2"><legend className="text-sm mb-2">Generation profile</legend><div className="flex border border-foreground/20 rounded-sm">
-              {["balanced", "quality"].map(profile => <button type="button" key={profile} aria-pressed={quality === profile} onClick={() => setQuality(profile)} className={`flex-1 p-2 text-sm capitalize ${quality === profile ? "bg-accent text-accent-foreground" : "hover:bg-foreground/5"}`}>{profile}</button>)}
-            </div></fieldset>}
-            {engine === "local" && <>
+            {(engine === "sd15_ip" || engine === "sdxl") && <>
               <label className="block text-sm">Steps: {steps}<input aria-label="Steps" type="range" min="12" max="50" value={steps} disabled={busy} onChange={event => setSteps(event.target.value)} className="block w-full mt-2 accent-accent" /></label>
               <label className="block text-sm">Guidance: {guidance}<input aria-label="Guidance" type="range" min="1" max="15" step="0.5" value={guidance} disabled={busy} onChange={event => setGuidance(event.target.value)} className="block w-full mt-2 accent-accent" /></label>
             </>}
             {engine !== "gemini" && <>
               <label className="block text-sm">Mask expansion: {growth}<input aria-label="Mask expansion" type="range" min="0" max="24" value={growth} disabled={busy} onChange={event => { setGrowth(event.target.value); }} className="block w-full mt-2 accent-accent" /></label>
-              {engine === "flux2" && <label className="block text-sm">Edge blend: {edgeBlend}px<input aria-label="Edge blend" type="range" min="0" max="24" value={edgeBlend} disabled={busy} onChange={event => setEdgeBlend(event.target.value)} className="block w-full mt-2 accent-accent" /></label>}
-              {engine === "local" && mode === "reference" && <label className="block text-sm">Reference strength: {ipScale}<input aria-label="Reference strength" type="range" min="0" max="1.5" step="0.05" value={ipScale} disabled={busy} onChange={event => setIpScale(event.target.value)} className="block w-full mt-2 accent-accent" /></label>}
+              {(engine === "flux2" || engine === "lama_flux2") && <label className="block text-sm">Edge blend: {edgeBlend}px<input aria-label="Edge blend" type="range" min="0" max="24" value={edgeBlend} disabled={busy} onChange={event => setEdgeBlend(event.target.value)} className="block w-full mt-2 accent-accent" /></label>}
+              {engine === "sd15_ip" && mode === "reference" && <label className="block text-sm">Reference strength: {ipScale}<input aria-label="Reference strength" type="range" min="0" max="1.5" step="0.05" value={ipScale} disabled={busy} onChange={event => setIpScale(event.target.value)} className="block w-full mt-2 accent-accent" /></label>}
               <label className="flex items-center justify-between text-sm" htmlFor="random-seed">Random seed<input id="random-seed" type="checkbox" checked={randomSeed} disabled={busy} onChange={event => setRandomSeed(event.target.checked)} className="w-4 h-4 accent-accent" /></label>
               <label className="block text-sm space-y-2"><span>Seed</span><Input type="number" aria-label="Seed" min="0" max="4294967295" value={seed} disabled={busy || randomSeed} onChange={event => setSeed(event.target.value)} /></label>
-              {engine === "local" && <label className="block text-sm space-y-2"><span>Negative prompt</span><Input aria-label="Negative prompt" value={negative} disabled={busy} onChange={event => setNegative(event.target.value)} /></label>}
+              {(engine === "sd15_ip" || engine === "sdxl") && <label className="block text-sm space-y-2"><span>Negative prompt</span><Input aria-label="Negative prompt" value={negative} disabled={busy} onChange={event => setNegative(event.target.value)} /></label>}
             </>}
           </div>
         </details>

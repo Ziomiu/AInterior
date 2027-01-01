@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import axios from "axios";
-import { LuAlertTriangle, LuArrowRight, LuCheck, LuDownload, LuEraser, LuImagePlus, LuMinus, LuMousePointer2, LuPaintbrush, LuPlus, LuRefreshCw, LuRuler, LuSave, LuScanSearch, LuSearch, LuSlidersHorizontal, LuSparkles, LuUndo2, LuX } from "react-icons/lu";
+import { LuArrowRight, LuCheck, LuDownload, LuEraser, LuImagePlus, LuMinus, LuMousePointer2, LuPaintbrush, LuPlus, LuRefreshCw, LuRuler, LuSave, LuScanSearch, LuSearch, LuSlidersHorizontal, LuSparkles, LuTriangleAlert, LuUndo2, LuX } from "react-icons/lu";
 import Button from "../../../components/ui/Button";
 import Input from "../../../components/ui/Input";
 import FurnitureMaskCanvas from "../../../components/FurnitureMaskCanvas";
@@ -599,7 +599,7 @@ export default function FurnitureReplace() {
               }`}
             >
               <div className="flex items-center gap-1.5 font-semibold">
-                {fitCheck.verdict === "too_large" ? <LuAlertTriangle className="shrink-0 text-red-500" /> : <LuRuler className="shrink-0 text-accent" />}
+                {fitCheck.verdict === "too_large" ? <LuTriangleAlert className="shrink-0 text-red-500" /> : <LuRuler className="shrink-0 text-accent" />}
                 <span>
                   {fitCheck.verdict === "too_large"
                     ? "Geometry warning: too large for this spot"

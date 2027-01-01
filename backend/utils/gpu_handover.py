@@ -28,11 +28,16 @@ _HANDOVER_TIMEOUT_SECONDS = 15.0
 
 
 async def free_comfyui_vram() -> bool:
-    """Ask ComfyUI to unload all cached models and release CUDA memory."""
+    """
+    Ask ComfyUI to offload all models from GPU VRAM back to CPU RAM.
+    Keep `free_memory: False` so ComfyUI preserves its CPU node cache and avoids
+    160-second cold disk reloads on the next FLUX.2 run while still releasing
+    ~7.5 GB of GPU VRAM for furniture-replace.
+    """
     url = os.getenv("COMFYUI_URL", "http://comfyui:8188").rstrip("/")
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(_HANDOVER_TIMEOUT_SECONDS, connect=3.0)) as client:
-            resp = await client.post(f"{url}/free", json={"unload_models": True, "free_memory": True})
+            resp = await client.post(f"{url}/free", json={"unload_models": True, "free_memory": False})
             resp.raise_for_status()
             return True
     except httpx.HTTPError as exc:

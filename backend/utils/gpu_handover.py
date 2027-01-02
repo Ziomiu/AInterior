@@ -55,8 +55,9 @@ async def free_comfyui_vram(free_ram: bool = False) -> bool:
 async def prepare_comfy_family(family: str) -> None:
     """
     Manage ComfyUI CPU RAM cache across heavy model families on 31 GB RAM hosts.
-    - Switching between different heavy families (`flux2` <-> `ace_plus` <-> `brushnet_sdxl`)
-      clears ComfyUI's CPU cache first (`free_ram=True`) so combined RAM never overflows.
+    - On the first heavy request after a backend restart (`_last_comfy_family is None`)
+      or when switching between different heavy families (`flux2` <-> `ace_plus` <-> `brushnet_sdxl`),
+      clear ComfyUI's CPU cache (`free_ram=True`) so models never stack past container RAM limits.
     - Running lightweight `iclight` right after `flux2` frees only VRAM (`free_ram=False`)
       so FLUX.2 stays warm in CPU RAM for the next user request.
     """
@@ -64,7 +65,7 @@ async def prepare_comfy_family(family: str) -> None:
     if family == "iclight":
         await free_comfyui_vram(free_ram=False)
         return
-    if _last_comfy_family is not None and _last_comfy_family != family:
+    if _last_comfy_family != family:
         logger.info("Switching ComfyUI model family %s -> %s: releasing cached RAM+VRAM", _last_comfy_family, family)
         await free_comfyui_vram(free_ram=True)
     _last_comfy_family = family

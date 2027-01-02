@@ -95,7 +95,7 @@ services:
               count: all
               capabilities: [gpu]
         limits:
-          memory: "20g"
+          memory: "23g"
     runtime: nvidia
 
   furniture-replace:

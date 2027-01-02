@@ -158,8 +158,10 @@ class SotaReplaceUtilsTests(unittest.TestCase):
         gpu_handover._last_comfy_family = None
         free_mock = AsyncMock(return_value=True)
         with patch.object(gpu_handover, "free_comfyui_vram", free_mock):
+            # First request after boot clears any unknown stale ComfyUI cache
             asyncio.run(gpu_handover.prepare_comfy_family("flux2"))
-            free_mock.assert_not_awaited()
+            free_mock.assert_awaited_once_with(free_ram=True)
+            free_mock.reset_mock()
 
             # IC-Light frees VRAM only, keeping FLUX.2 in CPU RAM
             asyncio.run(gpu_handover.prepare_comfy_family("iclight"))

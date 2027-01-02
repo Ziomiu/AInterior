@@ -111,8 +111,11 @@ async def _get_comfyui_image(prompt_json, generation_timeout=None):
         deadline = loop.time() + (generation_timeout or COMFYUI_GENERATION_TIMEOUT_SECONDS)
 
         image_response_json = None
+        polls = 0
+        missing_from_queue = 0
         while loop.time() < deadline:
             remaining = deadline - loop.time()
+            polls += 1
             try:
                 image_response = await asyncio.wait_for(
                     client.get(f'{COMFYUI_URL}/history/{prompt_id}'),
@@ -131,14 +134,49 @@ async def _get_comfyui_image(prompt_json, generation_timeout=None):
                     image_response_json = None
                 if prompt_id in (image_response_json or {}):
                     break
+                # Detect lost jobs quickly if ComfyUI restarted mid-execution.
+                if polls % 5 == 0:
+                    try:
+                        q_resp = await asyncio.wait_for(
+                            client.get(f'{COMFYUI_URL}/queue'),
+                            timeout=min(COMFYUI_REQUEST_TIMEOUT_SECONDS, max(1.0, deadline - loop.time())),
+                        )
+                        if q_resp.is_success:
+                            q_data = q_resp.json()
+                            active_items = (q_data.get('queue_running') or []) + (q_data.get('queue_pending') or [])
+                            still_queued = any(
+                                isinstance(item, list) and len(item) >= 2 and item[1] == prompt_id
+                                for item in active_items
+                            )
+                            if still_queued:
+                                missing_from_queue = 0
+                            else:
+                                missing_from_queue += 1
+                                if missing_from_queue >= 3:
+                                    # Re-check history once before failing in case it finished between calls
+                                    recheck = await client.get(f'{COMFYUI_URL}/history/{prompt_id}')
+                                    if recheck.is_success and prompt_id in (recheck.json() or {}):
+                                        image_response_json = recheck.json()
+                                        break
+                                    raise HTTPException(
+                                        status_code=502,
+                                        detail='ComfyUI job disappeared before completion (ComfyUI may have restarted)',
+                                    )
+                    except HTTPException:
+                        raise
+                    except Exception:
+                        pass
             await asyncio.sleep(min(1.0, max(0.0, deadline - loop.time())))
         else:
             raise ComfyUIExecutionUncertain(
                 'Timed out waiting for ComfyUI; GPU slot remains blocked until completion is confirmed.',
                 prompt_id=prompt_id,
             )
-     
-        outputs = image_response_json[prompt_id].get('outputs', {})
+
+        execution_entry = image_response_json[prompt_id]
+        if execution_entry.get('status', {}).get('status_str') == 'error':
+            raise HTTPException(status_code=502, detail='ComfyUI workflow execution failed')
+        outputs = execution_entry.get('outputs', {})
         if not outputs:
             raise HTTPException(status_code=404, detail='No outputs found in workflow response')
 

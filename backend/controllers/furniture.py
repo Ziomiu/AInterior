@@ -337,7 +337,7 @@ async def job_status(job_id: UUID, current_user: dict = Depends(get_current_user
                 "elapsed_seconds": upstream.get("elapsed_seconds"),
             }
         elif job["operation"] == "replace_flux2":
-            result = {**upstream, **job["metadata"]}
+            result = {**job["metadata"], **upstream}
         else:
             result = {"image": await _asset(upstream["result_url"]), "elapsed_seconds": upstream.get("elapsed_seconds"), **job["metadata"]}
     response = {"job_id": job["_id"], "status": job["status"], "result": result, "error": job.get("error")}

@@ -21,29 +21,35 @@ const stageLabels = {
   loading_classifier: "Loading recognition model", classifying: "Recognizing furniture",
   loading_cleaner: "Loading cleanup model", cleaning: "Erasing old item & shadows (LaMa)",
   loading_generator: "Loading replacement model", generating: "Generating replacement",
+  relighting: "Relighting furniture (IC-Light)",
   harmonizing: "Harmonizing lighting & shadows",
   compositing: "Blending replacement", saving: "Saving image", running: "Processing",
 };
 const ENGINE_META = {
-  flux2: {
-    label: "FLUX.2 Klein 4B (Direct)",
-    tier: "Recommended · Best local (Free)",
-    description: "Single-pass 4-step rectified-flow edit · context crop, LAB lighting harmonization & pixel-exact background.",
+  flux2_iclight: {
+    label: "FLUX.2 Klein 4B + IC-Light",
+    tier: "Recommended · Best balanced",
+    description: "4-step FLUX.2 edit + IC-Light fbc frequency-split relighting (~55s) · sharp texture, free silhouette & harmonized room light.",
   },
   lama_flux2: {
     label: "LaMa + FLUX.2 Klein 4B",
-    tier: "Two-Stage Shadow-Erase (Free)",
-    description: "Stage 1: LaMa erases the old item & cast shadows cleanly. Stage 2: FLUX.2 inserts the new furniture.",
+    tier: "Two-Stage Shadow-Erase",
+    description: "Stage 1: LaMa erases the old item & heavy cast shadows cleanly. Stage 2: FLUX.2 inserts the new furniture (~59s).",
+  },
+  ace_plus: {
+    label: "ACE++ (FLUX.1-Fill GGUF Q4)",
+    tier: "Ultra Quality · Exact BG",
+    description: "Alibaba ACE++ in-context diptych with explicit latent mask (~146s) · #1 benchmark fidelity (CLIP-I 0.81, SSIM 0.9998).",
+  },
+  brushnet_sdxl: {
+    label: "LaMa + BrushNet SDXL (Juggernaut)",
+    tier: "Fast Local · ~15s",
+    description: "LaMa cleanup + real dual-branch ECCV 2024 BrushNet on Juggernaut-XL v9 (prompt or IP-Adapter Plus catalog mode).",
   },
   sd15_ip: {
     label: "LaMa + SD 1.5 / IP-Adapter Plus",
-    tier: "Thesis SD 1.5 Pipeline (Free)",
-    description: "LaMa + SD 1.5 Inpainting (text mode) or SD 1.5 Inpainting + IP-Adapter Plus (catalog reference mode).",
-  },
-  sdxl: {
-    label: "LaMa + SDXL Inpainting 1.0",
-    tier: "High-Res SDXL Baseline (Free)",
-    description: "LaMa cleanup + 1024px SDXL Inpainting baseline (best for text-description replacements).",
+    tier: "Legacy Thesis Baseline",
+    description: "Lightweight SD 1.5 inpainting baseline (~12s) kept for thesis ablation comparison.",
   },
   gemini: {
     label: "Gemini Cloud (Nano Banana)",
@@ -51,6 +57,8 @@ const ENGINE_META = {
     description: "Google cloud multimodal editing · uses your API key or optional server daily quota.",
   },
 };
+const COMFY_ENGINES = ["flux2_iclight", "lama_flux2", "ace_plus", "brushnet_sdxl"];
+const ENGINE_ORDER = ["flux2_iclight", "lama_flux2", "ace_plus", "brushnet_sdxl", "sd15_ip", "gemini"];
 const categoryAliases = {
   armchair: "chair", chairs: "chair", couch: "sofa", sofas: "sofa",
   tables: "table", bookshelf: "shelf", shelving: "shelf",
@@ -63,7 +71,7 @@ const normalizedCategory = value => {
 };
 
 export async function waitForFurnitureJob(jobId, signal, onStatus) {
-  const deadline = Date.now() + 600000;
+  const deadline = Date.now() + 900000;
   while (!signal.aborted && Date.now() < deadline) {
     const response = await axios.get(`/api/furniture/jobs/${jobId}`, options(signal));
     onStatus(response.data.stage || response.data.status);
@@ -77,7 +85,7 @@ export async function waitForFurnitureJob(jobId, signal, onStatus) {
     });
   }
   if (signal.aborted) throw new DOMException("Stopped waiting", "AbortError");
-  throw new Error("Stopped waiting after 10 minutes. The server task may still be running.");
+  throw new Error("Stopped waiting after 15 minutes. The server task may still be running.");
 }
 
 async function readPhoto(file) {
@@ -141,9 +149,10 @@ export default function FurnitureReplace() {
   const [error, setError] = useState("");
   const [available, setAvailable] = useState(null);
   const [saved, setSaved] = useState(false);
-  const [engine, setEngine] = useState("flux2");
+  const [engine, setEngine] = useState("flux2_iclight");
   const [geminiModel, setGeminiModel] = useState("gemini-3.1-flash-image-preview");
   const [harmonizeLighting, setHarmonizeLighting] = useState(true);
+  const [relightLamaFlux, setRelightLamaFlux] = useState(false);
   const [stylingNote, setStylingNote] = useState("");
   const controllerRef = useRef(null);
   const editorRef = useRef(null);
@@ -353,10 +362,11 @@ export default function FurnitureReplace() {
     }
     const nextSeed = randomSeed ? Math.floor(Math.random() * 4294967296) : Number(seed);
     setSeed(nextSeed); setResult(null); setSaved(false);
-    if (engine === "flux2" || engine === "lama_flux2") {
+    if (COMFY_ENGINES.includes(engine)) {
       setStatus("queued");
       const targetCat = classification && !classification.uncertain ? classification.category : undefined;
-      const response = await axios.post("/api/furniture/replace/flux2", {
+      const payload = {
+        engine,
         image: base64(photo), mask: base64(mask), mask_job_id: maskJob, mode,
         prompt: mode === "prompt" ? prompt.trim() : (stylingNote.trim() || undefined),
         product_id: mode === "reference" ? selected.product_id : undefined,
@@ -364,9 +374,17 @@ export default function FurnitureReplace() {
         target_category: targetCat,
         scale_guidance: fitCheck?.scale_guidance || undefined,
         erase_first: engine === "lama_flux2",
+        relight_iclight: engine === "flux2_iclight" || (engine === "lama_flux2" && relightLamaFlux),
         seed: nextSeed, mask_growth: Number(growth), edge_blend: Number(edgeBlend),
         harmonize_lighting: harmonizeLighting, save_to_gallery: true,
-      }, options(signal));
+      };
+      if (engine === "brushnet_sdxl") {
+        payload.negative_prompt = negative;
+        payload.steps = Number(steps);
+        payload.guidance_scale = Number(guidance);
+        payload.ip_scale = Number(ipScale);
+      }
+      const response = await axios.post("/api/furniture/replace/flux2", payload, options(signal));
       const outcome = await waitForFurnitureJob(response.data.job_id, signal, setStatus);
       setResult({ ...outcome, provider: "flux2", jobId: response.data.job_id });
       setSaved(Boolean(outcome.image_id));
@@ -374,12 +392,11 @@ export default function FurnitureReplace() {
       return;
     }
     setStatus("queued");
-    const effectiveQuality = (engine === "sdxl" && mode === "prompt") ? "quality" : "balanced";
     const response = await axios.post("/api/furniture/replace", {
       image: base64(photo), mask: base64(mask), mask_job_id: maskJob, mode,
       prompt: mode === "prompt" ? prompt.trim() : undefined, negative_prompt: negative,
       product_id: mode === "reference" ? selected.product_id : undefined,
-      quality: effectiveQuality, clean_first: true, seed: nextSeed,
+      quality: "balanced", clean_first: true, seed: nextSeed,
       steps: Number(steps), guidance_scale: Number(guidance), ip_scale: Number(ipScale), mask_growth: Number(growth),
     }, options(signal));
     const outcome = await waitForFurnitureJob(response.data.job_id, signal, setStatus);
@@ -537,7 +554,7 @@ export default function FurnitureReplace() {
       <aside aria-label="Replacement panel" className="min-w-0 space-y-5 lg:border-l lg:border-foreground/10 lg:pl-6">
         <h2 className="font-serif text-xl font-semibold">Replacement</h2>
         <div role="tablist" aria-label="Replacement mode" className="grid grid-cols-2 border border-foreground/20 rounded-sm">
-          {["reference", "prompt"].map(tab => <button role="tab" aria-selected={mode === tab} disabled={busy} key={tab} onClick={() => { setMode(tab); if (tab === "reference") { setQuality("balanced"); if (engine === "sdxl") setEngine("flux2"); } }} className={`px-3 py-2 text-sm ${mode === tab ? "bg-foreground text-background" : "hover:bg-foreground/5"}`}>{tab === "reference" ? "Catalog" : "Description"}</button>)}
+          {["reference", "prompt"].map(tab => <button role="tab" aria-selected={mode === tab} disabled={busy} key={tab} onClick={() => { setMode(tab); if (tab === "reference") setQuality("balanced"); }} className={`px-3 py-2 text-sm ${mode === tab ? "bg-foreground text-background" : "hover:bg-foreground/5"}`}>{tab === "reference" ? "Catalog" : "Description"}</button>)}
         </div>
         {mode === "prompt" ? <>
           <label className="block text-sm space-y-2"><span>Replacement description</span><textarea aria-label="Replacement description" placeholder="An olive velvet armchair with oak legs" value={prompt} onChange={event => setPrompt(event.target.value)} disabled={busy} rows={4} maxLength={2000} className="w-full p-3 rounded-md border border-foreground/15 bg-transparent focus:ring-2 focus:ring-accent outline-none" /></label>
@@ -581,7 +598,7 @@ export default function FurnitureReplace() {
           </div>
           {!visibleProducts.length && <div className="py-6 text-center space-y-3"><p className="text-sm text-muted">{products.length ? "No matching products" : "No catalog products"}</p>{categoryFilter !== "all" && <button type="button" className="text-sm underline underline-offset-4" onClick={() => setCategoryFilter("all")}>All categories</button>}</div>}
           {selected && <div className="flex items-center gap-3 border-t border-foreground/10 pt-3 text-sm"><LuCheck className="text-accent shrink-0" /><span className="min-w-0 break-words flex-1">{selected.name}</span>{iconButton("Clear product", <LuX />, () => setSelected(null))}</div>}
-          {selected && (engine === "flux2" || engine === "lama_flux2" || engine === "gemini") && (
+          {selected && (COMFY_ENGINES.includes(engine) || engine === "gemini") && (
             <label className="block text-xs text-muted space-y-1">
               <span>Optional styling note</span>
               <Input aria-label="Optional styling note" placeholder="e.g. angle slightly toward the window" value={stylingNote} onChange={event => setStylingNote(event.target.value)} disabled={busy} />
@@ -637,31 +654,27 @@ export default function FurnitureReplace() {
             <fieldset disabled={busy} className="space-y-2">
               <legend className="text-sm font-medium mb-1">Generation pipeline</legend>
               <div className="space-y-2">
-                {["flux2", "lama_flux2", "sd15_ip", "sdxl", "gemini"].map(key => {
-                  const disabledOpt = key === "sdxl" && mode === "reference";
-                  return (
-                    <button
-                      type="button"
-                      key={key}
-                      disabled={disabledOpt}
-                      aria-pressed={engine === key}
-                      onClick={() => setEngine(key)}
-                      className={`w-full text-left rounded-md border p-2.5 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                        engine === key
-                          ? "border-accent bg-accent/10 ring-1 ring-accent"
-                          : "border-foreground/15 hover:bg-foreground/5"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-medium">{ENGINE_META[key].label}</span>
-                        <span className="text-[11px] rounded-full border border-foreground/15 px-2 py-0.5 text-muted shrink-0">
-                          {ENGINE_META[key].tier}
-                        </span>
-                      </div>
-                      <p className="text-xs text-muted mt-1">{ENGINE_META[key].description}</p>
-                    </button>
-                  );
-                })}
+                {ENGINE_ORDER.map(key => (
+                  <button
+                    type="button"
+                    key={key}
+                    aria-pressed={engine === key}
+                    onClick={() => setEngine(key)}
+                    className={`w-full text-left rounded-md border p-2.5 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                      engine === key
+                        ? "border-accent bg-accent/10 ring-1 ring-accent"
+                        : "border-foreground/15 hover:bg-foreground/5"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-medium">{ENGINE_META[key].label}</span>
+                      <span className="text-[11px] rounded-full border border-foreground/15 px-2 py-0.5 text-muted shrink-0">
+                        {ENGINE_META[key].tier}
+                      </span>
+                    </div>
+                    <p className="text-xs text-muted mt-1">{ENGINE_META[key].description}</p>
+                  </button>
+                ))}
               </div>
             </fieldset>
 
@@ -683,24 +696,31 @@ export default function FurnitureReplace() {
               </div>
             )}
 
-            {(engine === "flux2" || engine === "lama_flux2") && (
+            {(engine === "flux2_iclight" || engine === "lama_flux2") && (
               <label className="flex items-center justify-between text-sm" htmlFor="harmonize-lighting">
                 <span>Lighting &amp; shadow harmonization</span>
                 <input id="harmonize-lighting" type="checkbox" checked={harmonizeLighting} disabled={busy} onChange={event => setHarmonizeLighting(event.target.checked)} className="w-4 h-4 accent-accent" />
               </label>
             )}
 
-            {(engine === "sd15_ip" || engine === "sdxl") && <>
+            {engine === "lama_flux2" && (
+              <label className="flex items-center justify-between text-sm" htmlFor="relight-lama-flux">
+                <span>IC-Light frequency-split relight (+3s)</span>
+                <input id="relight-lama-flux" type="checkbox" checked={relightLamaFlux} disabled={busy} onChange={event => setRelightLamaFlux(event.target.checked)} className="w-4 h-4 accent-accent" />
+              </label>
+            )}
+
+            {(engine === "brushnet_sdxl" || engine === "sd15_ip") && <>
               <label className="block text-sm">Steps: {steps}<input aria-label="Steps" type="range" min="12" max="50" value={steps} disabled={busy} onChange={event => setSteps(event.target.value)} className="block w-full mt-2 accent-accent" /></label>
               <label className="block text-sm">Guidance: {guidance}<input aria-label="Guidance" type="range" min="1" max="15" step="0.5" value={guidance} disabled={busy} onChange={event => setGuidance(event.target.value)} className="block w-full mt-2 accent-accent" /></label>
             </>}
             {engine !== "gemini" && <>
               <label className="block text-sm">Mask expansion: {growth}<input aria-label="Mask expansion" type="range" min="0" max="24" value={growth} disabled={busy} onChange={event => { setGrowth(event.target.value); }} className="block w-full mt-2 accent-accent" /></label>
-              {(engine === "flux2" || engine === "lama_flux2") && <label className="block text-sm">Edge blend: {edgeBlend}px<input aria-label="Edge blend" type="range" min="0" max="24" value={edgeBlend} disabled={busy} onChange={event => setEdgeBlend(event.target.value)} className="block w-full mt-2 accent-accent" /></label>}
-              {engine === "sd15_ip" && mode === "reference" && <label className="block text-sm">Reference strength: {ipScale}<input aria-label="Reference strength" type="range" min="0" max="1.5" step="0.05" value={ipScale} disabled={busy} onChange={event => setIpScale(event.target.value)} className="block w-full mt-2 accent-accent" /></label>}
+              {COMFY_ENGINES.includes(engine) && <label className="block text-sm">Edge blend: {edgeBlend}px<input aria-label="Edge blend" type="range" min="0" max="24" value={edgeBlend} disabled={busy} onChange={event => setEdgeBlend(event.target.value)} className="block w-full mt-2 accent-accent" /></label>}
+              {(engine === "brushnet_sdxl" || engine === "sd15_ip") && mode === "reference" && <label className="block text-sm">Reference strength: {ipScale}<input aria-label="Reference strength" type="range" min="0" max="1.5" step="0.05" value={ipScale} disabled={busy} onChange={event => setIpScale(event.target.value)} className="block w-full mt-2 accent-accent" /></label>}
               <label className="flex items-center justify-between text-sm" htmlFor="random-seed">Random seed<input id="random-seed" type="checkbox" checked={randomSeed} disabled={busy} onChange={event => setRandomSeed(event.target.checked)} className="w-4 h-4 accent-accent" /></label>
               <label className="block text-sm space-y-2"><span>Seed</span><Input type="number" aria-label="Seed" min="0" max="4294967295" value={seed} disabled={busy || randomSeed} onChange={event => setSeed(event.target.value)} /></label>
-              {(engine === "sd15_ip" || engine === "sdxl") && <label className="block text-sm space-y-2"><span>Negative prompt</span><Input aria-label="Negative prompt" value={negative} disabled={busy} onChange={event => setNegative(event.target.value)} /></label>}
+              {(engine === "brushnet_sdxl" || engine === "sd15_ip") && <label className="block text-sm space-y-2"><span>Negative prompt</span><Input aria-label="Negative prompt" value={negative} disabled={busy} onChange={event => setNegative(event.target.value)} /></label>}
             </>}
           </div>
         </details>

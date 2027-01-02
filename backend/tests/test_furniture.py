@@ -313,6 +313,28 @@ class FurnitureTests(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 400)
 
+    def test_comfy_replace_accepts_all_sota_engines(self):
+        img = fixture_image()
+        mask_job_id = str(uuid4())
+        self.jobs.find_one.return_value = {
+            "_id": mask_job_id, "user_id": self.user["_id"], "status": "done", "operation": "segment",
+            "dimensions": [32, 24], "image_hash": hashlib.sha256(img.encode("ascii")).hexdigest(),
+            "service_result": {"mask_url": f"/results/masks/{uuid4().hex}.png"},
+        }
+        for engine in ("flux2_iclight", "lama_flux2", "ace_plus", "brushnet_sdxl"):
+            with self.subTest(engine=engine), patch.object(furniture, "_run_flux2_job", AsyncMock()):
+                response = self.client.post("/furniture/replace/flux2", json={
+                    "engine": engine,
+                    "image": img,
+                    "mask_job_id": mask_job_id,
+                    "mode": "prompt",
+                    "prompt": "a modern beige armchair",
+                })
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["status"], "queued")
+                record = self.jobs.insert_one.call_args.args[0]
+                self.assertEqual(record["metadata"]["engine"], engine)
+
 
 if __name__ == "__main__":
     unittest.main()

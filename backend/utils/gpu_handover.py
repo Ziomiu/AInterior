@@ -25,6 +25,7 @@ import httpx
 
 logger = logging.getLogger(__name__)
 _HANDOVER_TIMEOUT_SECONDS = 15.0
+_last_comfy_family: str | None = None
 
 
 async def free_comfyui_vram(free_ram: bool = False) -> bool:
@@ -33,18 +34,40 @@ async def free_comfyui_vram(free_ram: bool = False) -> bool:
     - `free_ram=False` keeps ComfyUI's CPU node cache alive for lightweight
       furniture ops (detect/segment/erase/match), avoiding 160s disk reloads.
     - `free_ram=True` also clears ComfyUI's CPU cache before heavy diffusion
-      in furniture-replace (SD 1.5 / IP-Adapter / SDXL) so combined RAM stays
-      well inside the 31 GB host budget without swap thrashing.
+      in furniture-replace (SD 1.5 / IP-Adapter / SDXL) or when switching
+      between heavy ComfyUI model families (FLUX.2 / ACE++ / BrushNet SDXL)
+      so combined RAM stays well inside the 31 GB host budget without swap thrashing.
     """
+    global _last_comfy_family
     url = os.getenv("COMFYUI_URL", "http://comfyui:8188").rstrip("/")
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(_HANDOVER_TIMEOUT_SECONDS, connect=3.0)) as client:
             resp = await client.post(f"{url}/free", json={"unload_models": True, "free_memory": bool(free_ram)})
             resp.raise_for_status()
+            if free_ram:
+                _last_comfy_family = None
             return True
     except httpx.HTTPError as exc:
         logger.warning("Could not release ComfyUI VRAM before furniture job: %s", exc)
         return False
+
+
+async def prepare_comfy_family(family: str) -> None:
+    """
+    Manage ComfyUI CPU RAM cache across heavy model families on 31 GB RAM hosts.
+    - Switching between different heavy families (`flux2` <-> `ace_plus` <-> `brushnet_sdxl`)
+      clears ComfyUI's CPU cache first (`free_ram=True`) so combined RAM never overflows.
+    - Running lightweight `iclight` right after `flux2` frees only VRAM (`free_ram=False`)
+      so FLUX.2 stays warm in CPU RAM for the next user request.
+    """
+    global _last_comfy_family
+    if family == "iclight":
+        await free_comfyui_vram(free_ram=False)
+        return
+    if _last_comfy_family is not None and _last_comfy_family != family:
+        logger.info("Switching ComfyUI model family %s -> %s: releasing cached RAM+VRAM", _last_comfy_family, family)
+        await free_comfyui_vram(free_ram=True)
+    _last_comfy_family = family
 
 
 async def offload_furniture_vram() -> bool:

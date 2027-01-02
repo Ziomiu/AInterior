@@ -67,19 +67,32 @@ class FurnitureReplaceRequest(FurnitureMaskRequest):
 
 
 class FurnitureFlux2ReplaceRequest(FurnitureMaskRequest):
+    engine: Literal["flux2", "flux2_iclight", "lama_flux2", "ace_plus", "brushnet_sdxl"] | None = None
     mode: Literal["prompt", "reference"] = "prompt"
     prompt: str | None = Field(None, max_length=2000)
+    negative_prompt: str | None = Field(None, max_length=2000)
     product_id: UUID | None = None
     reference_image: str | None = Field(None, min_length=1, max_length=7_000_000)
     reference_name: str | None = Field(None, max_length=150)
     target_category: str | None = Field(None, max_length=100)
     scale_guidance: str | None = Field(None, max_length=600)
     seed: int = Field(0, ge=0, le=2**32 - 1)
+    steps: int | None = Field(None, ge=1, le=60)
+    guidance_scale: float | None = Field(None, ge=0, le=40)
+    ip_scale: float = Field(0.80, ge=0, le=1.5)
     mask_growth: int = Field(10, ge=0, le=32)
     edge_blend: int = Field(10, ge=0, le=24)
     harmonize_lighting: bool = True
     erase_first: bool = False
+    relight_iclight: bool | None = None
     save_to_gallery: bool = True
+
+    def resolved_engine(self) -> str:
+        if self.engine is not None:
+            return self.engine
+        if self.erase_first:
+            return "lama_flux2"
+        return "flux2_iclight" if self.relight_iclight else "flux2"
 
     @model_validator(mode="after")
     def validate_mode(self):
